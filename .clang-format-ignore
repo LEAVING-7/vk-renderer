@@ -1,0 +1,4 @@
+# Keep third-party submodules and build outputs untouched.
+build/**
+out/**
+third_party/**
