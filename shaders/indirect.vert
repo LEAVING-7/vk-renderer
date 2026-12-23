@@ -1,4 +1,4 @@
-#version 450
+#version 460
 
 layout(set = 0, binding = 0) uniform CameraData {
     mat4 view_proj;
@@ -7,9 +7,7 @@ layout(set = 0, binding = 0) uniform CameraData {
     vec4 proj_params;
 } camera;
 
-// Must match PushConstants in ShaderLayout.hpp (128 bytes), including the
-// material index the fragment stage uses to fetch the MaterialData entry.
-layout(push_constant) uniform Push {
+struct InstanceData {
     mat4 model;
     vec4 normal_col0;
     vec4 normal_col1;
@@ -18,7 +16,13 @@ layout(push_constant) uniform Push {
     uint pad0;
     uint pad1;
     uint pad2;
-} pc;
+};
+
+// Per-draw instance data (one entry per primitive), indexed by the indirect
+// draw's sequential id plus the per-call base offset in the push constants.
+layout(set = 0, binding = 3, std430) readonly buffer InstanceBuffer {
+    InstanceData instances[];
+} instance_ssbo;
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
@@ -32,14 +36,17 @@ layout(location = 3) out vec4 v_tangent;
 layout(location = 4) flat out uint v_material_index;
 
 void main() {
-    const vec4 world_pos = pc.model * vec4(in_position, 1.0);
+    const InstanceData instance = instance_ssbo.instances[gl_InstanceIndex];
+    const mat4 model = instance.model;
+    const mat3 normal_matrix =
+        mat3(instance.normal_col0.xyz, instance.normal_col1.xyz, instance.normal_col2.xyz);
+    const vec4 world_pos = model * vec4(in_position, 1.0);
     v_world_pos = world_pos.xyz;
-    const mat3 normal_matrix = mat3(pc.normal_col0.xyz, pc.normal_col1.xyz, pc.normal_col2.xyz);
     v_normal = normal_matrix * in_normal;
     // Mirrored transforms flip the tangent frame handedness.
-    const float handedness = determinant(mat3(pc.model)) < 0.0 ? -1.0 : 1.0;
+    const float handedness = determinant(mat3(model)) < 0.0 ? -1.0 : 1.0;
     v_tangent = vec4(normal_matrix * in_tangent.xyz, in_tangent.w * handedness);
     v_uv = in_uv;
-    v_material_index = pc.material_index;
+    v_material_index = instance.material_index;
     gl_Position = camera.view_proj * world_pos;
 }

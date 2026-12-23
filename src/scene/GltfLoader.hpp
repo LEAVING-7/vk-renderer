@@ -40,6 +40,12 @@ struct GltfMeshPrimitive {
 struct GltfMesh {
   std::string name;
   std::vector<GltfMeshPrimitive> primitives;
+  // Mesh-local axis-aligned bounds over all converted vertices (for
+  // per-instance frustum culling; the renderer transforms the implied
+  // bounding sphere into world space per node). Valid when has_bounds.
+  float bounds_min[3] = {};
+  float bounds_max[3] = {};
+  bool has_bounds = false;
 };
 
 // One scene-graph node. `translation`/`rotation` (x, y, z, w)/`scale` are the

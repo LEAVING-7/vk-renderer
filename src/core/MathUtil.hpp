@@ -47,4 +47,43 @@ inline auto NormalMatrix(const glm::mat4 &world) -> glm::mat4 {
   return glm::mat4(normal);
 }
 
+// View-frustum planes extracted from a view-projection matrix (Vulkan clip
+// convention: z in [0, w], so the near plane is row 2). Planes are
+// normalized; a sphere is outside when its signed distance to any plane is
+// below -radius.
+struct Frustum {
+  glm::vec4 planes[6]{};
+
+  static auto FromViewProj(const glm::mat4 &view_proj) -> Frustum {
+    Frustum frustum;
+    const auto row = [&view_proj](int index) -> glm::vec4 {
+      return glm::vec4(view_proj[0][index], view_proj[1][index], view_proj[2][index],
+                       view_proj[3][index]);
+    };
+    frustum.planes[0] = row(3) + row(0);  // left
+    frustum.planes[1] = row(3) - row(0);  // right
+    frustum.planes[2] = row(3) + row(1);  // bottom
+    frustum.planes[3] = row(3) - row(1);  // top
+    frustum.planes[4] = row(2);           // near (Vulkan z >= 0)
+    frustum.planes[5] = row(3) - row(2);  // far
+    for (glm::vec4 &plane : frustum.planes) {
+      const float length = glm::length(glm::vec3(plane));
+      if (length > 0.0F) {
+        plane /= length;
+      }
+    }
+    return frustum;
+  }
+
+  [[nodiscard]]
+  auto Intersects(const glm::vec3 &center, float radius) const -> bool {
+    for (const glm::vec4 &plane : planes) {
+      if (glm::dot(glm::vec3(plane), center) + plane.w < -radius) {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
 }  // namespace vkr

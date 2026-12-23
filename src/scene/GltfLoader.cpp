@@ -1,5 +1,4 @@
 #define CGLTF_IMPLEMENTATION
-#include "core/Log.hpp"
 #include "scene/GltfLoader.hpp"
 
 #include <algorithm>
@@ -9,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/Log.hpp"
 #include "vkw/Common.hpp"
 #include "vkw/DebugUtils.hpp"
 
@@ -249,6 +249,13 @@ struct SceneBuilder {
           std::memcpy(vertex.tangent, raw, sizeof(vertex.tangent));
         } else {
           vertex.tangent[3] = 1.0F;
+        }
+        if (!out.has_bounds) {
+          std::memcpy(out.bounds_min, vertex.position, sizeof(out.bounds_min));
+          std::memcpy(out.bounds_max, vertex.position, sizeof(out.bounds_max));
+          out.has_bounds = true;
+        } else {
+          BoundsInclude(out.bounds_min, out.bounds_max, vertex.position);
         }
         scene.vertices.push_back(vertex);
       }

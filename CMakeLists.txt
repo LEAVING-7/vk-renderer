@@ -36,13 +36,15 @@ vkwrap_apply_options(vkr_renderer)
 vkwrap_embed_spirv(vkr_renderer "${CMAKE_CURRENT_BINARY_DIR}/generated"
     shaders/forward.frag
     shaders/fullscreen.vert
-    shaders/gbuffer.vert
     shaders/gbuffer.frag
     shaders/highlight.vert
     shaders/highlight.frag
+    shaders/indirect.vert
+    shaders/instanced.vert
     shaders/lighting.frag
-    shaders/shadow.vert
     shaders/shadow.frag
+    shaders/shadow_indirect.vert
+    shaders/shadow_instanced.vert
     shaders/tonemap.frag)
 
 # --- Executables ---------------------------------------------------------------

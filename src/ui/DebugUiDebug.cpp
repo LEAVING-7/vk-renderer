@@ -117,6 +117,13 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::TextUnformatted("Rendering");
   RenderSettings &settings = *context.settings;
   ImGui::Checkbox("Shadows", &settings.shadow_enabled);
+  if (ImGui::RadioButton("Draw: indirect", settings.indirect_draw)) {
+    settings.indirect_draw = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Draw: instanced", !settings.indirect_draw)) {
+    settings.indirect_draw = false;
+  }
   if (ImGui::Button("Capture screenshot (PPM)")) {
     settings.capture_screenshot = true;
   }

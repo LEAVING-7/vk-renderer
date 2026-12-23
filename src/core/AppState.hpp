@@ -62,6 +62,10 @@ struct RenderSettings {
   // Turntable: slowly orbits the camera azimuth in Orbit mode.
   bool auto_rotate = false;
   float rotate_speed = 30.0F;  // degrees per second
+  // Scene draw mode: true = indirect multi-draw with instance data in an
+  // SSBO (gl_DrawID-indexed), false = direct instanced draws with instance
+  // data as vertex-input attributes. Runtime-switchable for comparison.
+  bool indirect_draw = true;
 };
 
 // Read-only per-frame statistics snapshot handed to the UI.

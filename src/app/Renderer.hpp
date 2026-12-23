@@ -13,6 +13,7 @@
 #include "platform/Screenshot.hpp"
 #include "render/BindlessResources.hpp"
 #include "render/PipelineSet.hpp"
+#include "render/ShaderLayout.hpp"
 #include "scene/GltfLoader.hpp"
 #include "scene/SceneGpu.hpp"
 #include "ui/DebugUi.hpp"
@@ -104,6 +105,49 @@ class Renderer final {
   void UpdatePassTimings(std::uint32_t slot);
   // Writes timestamp `index` for `slot` (see kPassTimestampCount).
   void WritePassTimestamp(VkCommandBuffer cmd, std::uint32_t slot, std::uint32_t index);
+
+  // Draw categories, in instance-array order: the first four are the
+  // GBuffer pipeline variants, the last is forward-transparent. Shadow
+  // casters are exactly the first four groups (a contiguous prefix).
+  enum class DrawCategory : std::uint32_t {
+    kOpaque = 0,
+    kDoubleSided,
+    kMirrored,
+    kWireframe,
+    kTransparent,
+    kCount,
+  };
+  static constexpr std::uint32_t kDrawCategoryCount =
+      static_cast<std::uint32_t>(DrawCategory::kCount);
+  // Indirect argument buffers per slot: one per draw category plus shadow.
+  static constexpr std::uint32_t kArgBufferCount = kDrawCategoryCount + 1;
+  static constexpr std::uint32_t kShadowArgIndex = kDrawCategoryCount;
+
+  // One primitive draw: mega-buffer ranges plus its instance record and
+  // per-pass frustum test results (camera for GBuffer/transparency, light
+  // frustum for shadow casters).
+  struct DrawItem {
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+    DrawCategory category = DrawCategory::kOpaque;
+    InstanceData instance{};
+    bool camera_visible = true;
+    bool shadow_visible = true;
+  };
+
+  // (Re)creates the per-slot instance/argument buffers sized for the
+  // current scene's primitive count (destroying any previous set; callers
+  // guarantee an idle device and allocate frame sets afterwards).
+  auto EnsureDrawBuffers() -> bool;
+  // Traverses the visible scene once into draw_items_, grouped by category
+  // (instance array order), and refreshes the stats counters.
+  void BuildDrawList(const std::vector<glm::mat4> &worlds);
+  // Writes this frame's instance records and (indirect mode) argument
+  // buffers for `slot` from draw_items_. Safe after BeginFrame waited.
+  auto WriteDrawBuffers(std::uint32_t slot) -> bool;
+  // Pipeline for a draw category in the active draw mode.
+  [[nodiscard]]
+  auto CategoryPipeline(DrawCategory category) const -> VkPipeline;
   // Per-frame recording helpers called by RenderFrame.
   auto PrepareFrameUniforms(std::uint32_t slot) -> Result;
   auto BuildWorldMatrices() const -> std::vector<glm::mat4>;
@@ -172,6 +216,27 @@ class Renderer final {
   // Per-slot frame uniform buffers (set 0) and their descriptor sets.
   std::vector<vkw::Buffer> frame_ubos_;
   std::vector<vkw::DescriptorSet> frame_sets_;
+
+  // Per-frame draw list (grouped by category) and its scratch staging, plus
+  // the per-slot instance-data buffers (SSBO / instanced vertex source) and
+  // indirect argument buffers. Scratch vectors are reused across frames.
+  std::vector<DrawItem> draw_items_;
+  std::vector<DrawItem> draw_grouped_;
+  std::vector<InstanceData> instance_scratch_;
+  std::vector<VkDrawIndexedIndirectCommand> arg_scratch_;
+  std::array<std::uint32_t, kDrawCategoryCount> draw_category_bases_{};
+  std::array<std::uint32_t, kDrawCategoryCount> draw_category_counts_{};
+  // Camera-visible counts per category (indirect draw counts) and the
+  // shadow-visible caster count, refreshed by BuildDrawList.
+  std::array<std::uint32_t, kDrawCategoryCount> draw_visible_counts_{};
+  std::uint32_t draw_shadow_visible_count_ = 0;
+  // This frame's frustums (camera from the current view-projection, light
+  // from the fitted shadow camera stored by PrepareFrameUniforms).
+  Frustum camera_frustum_{};
+  Frustum light_frustum_{};
+  glm::mat4 light_view_proj_{1.0F};
+  std::vector<vkw::Buffer> instance_buffers_;
+  std::vector<std::array<vkw::Buffer, kArgBufferCount>> arg_buffers_;
 
   // GPU-side scene resources (buffers, textures, material SSBO).
   SceneGpu scene_gpu_;

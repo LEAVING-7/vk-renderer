@@ -95,6 +95,8 @@ cmake --build build/win-clang-release
 - `--debug-view <0-5>`：初始调试显示模式（0 光照 PBR / 1 基色 / 2 世界法线 / 3 金属度 /
   4 粗糙度 / 5 UV 棋盘格），也可在调试窗口切换。
 - `--turntable`：启动即开启轨道模式自动旋转（转盘展示）。
+- `--draw-mode <indirect|instanced>`：场景绘制路径（默认 indirect 多-draw，instance data 走 SSBO；
+  instanced 为直接绘制 + 顶点输入实例属性），也可在调试窗口 Rendering 区单选切换。
 - `--no-shadows`：禁用方向光阴影（默认开启，调试窗口也可切换）。
 - `--anim-time <sec>`：启动时把首个动画定位到指定时间（静态姿势验证用）。
 - `--capture`：第一帧后回读交换链写出 `screenshot_ui_<n>.ppm`（调试窗口按钮同功能）。
@@ -120,7 +122,7 @@ src/
   ui/                  DebugUi 上下文/后端 + 按窗口拆分的 DebugUi{Scene,Inspector,Animation,Debug,Perf}.cpp
   platform/            Screenshot.hpp/cpp（VK_LAYER_LUNARG_screenshot 层配置）
 shaders/
-  gbuffer/lighting/tonemap/forward.vert/frag  Deferred 管线着色器（编译期嵌入为 SPIR-V 头文件）
+  gbuffer/lighting/tonemap/forward + instanced/indirect.vert  Deferred 管线着色器（编译期嵌入为 SPIR-V 头文件）
 examples/vintage_car/ 调用 vkr_renderer 渲染 vintage-car 场景的示例 exe（默认 extended 变体）
 examples/veach_ajar/  同上，渲染 veach-ajar（玻璃/发光材质 + 嵌入 PNG 纹理）场景
 examples/animated_cube/ 同上，仓库内自制动画立方体（TRS 通道动画播放验证）
@@ -165,8 +167,16 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   截断、双面、clearcoat 因子、specular/ior 派生的电介质 F0（强透射材质近似为半透明混合）。
   首个相机节点世界矩阵与逐像素参数被保留作初始视图；包围盒拟合排除名称含 "ground"
   的网格/材质（大幅地面会撑爆拟合范围）。
-- 场景管理（`Renderer`）：每帧按节点索引序（父先子后）合成世界矩阵，逐图元以 push 常量
-  （model + 法线矩阵列 + 材质索引，共 128 字节）绘制；镜像节点（行列式为负）改用反向绕序管线。
+- 场景管理（`Renderer`）：每帧按节点索引序（父先子后）合成世界矩阵，并一次性遍历可见场景
+  生成 draw list（逐图元分类到不透明/双面/镜像/线框/透明五类、按类分组）；逐图元按网格
+  包围球做双视锥测试——相机视锥供 GBuffer/透明，拟合后的光源视锥供阴影铸影者，
+  两组参数在写参数缓冲时分别过滤（indirect 的 `firstInstance` 携带实例下标，instanced
+  直接跳过条目）。逐 draw 的
+  instance data（模型矩阵 + 法线矩阵列 + 材质索引，128 字节/record）有两种供给方式：
+  indirect 模式走 Set 0 的 instance SSBO（`gl_InstanceIndex` 取实例下标，索引由参数的
+  `firstInstance` 携带），
+  instanced 模式走顶点输入实例属性（binding 1）；两种模式参数/实例缓冲均按帧槽位双缓冲、
+  每帧由 draw list 重写。镜像节点（行列式为负）改用反向绕序管线。
   Scene 窗口显示完整场景树（首次全展开，含相机标记）与逐节点可见性勾选；
   Inspector 窗口编辑选中节点的名称、可见性与局部平移/欧拉角旋转（XYZ，`angleAxis` 互逆
   变换）/缩放，显示世界坐标与网格图元材质列表，并可一键重置变换；选中子树另以橙色线框
@@ -189,14 +199,15 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
 - 描述符布局（全部管线共用同一 `VkPipelineLayout`，四个集合每通道都绑定）：
   Set 0 Frame（三份 UBO 指向同一每槽位缓冲的 256 字节对齐子区段：Camera 含
   `view_proj`/`inv_view_proj`、Frame 含视口/时间/debug 模式/曝光/清屏色/环境索引、
-  Lighting 含光源与光源 VP/阴影参数/IBL 强度）；Set 1 Pass（GBuffer float×3 +
+  Lighting 含光源与光源 VP/阴影参数/IBL 强度；另有 binding 3 的 instance-data SSBO
+  每槽位一份，indirect 顶点着色器在顶点阶段读）；Set 1 Pass（GBuffer float×3 +
   材质 ID 索引 + 深度 + 阴影比较采样器 + HDR 目标，随尺寸重建，resize 时只重写
   描述符）；Set 2 Bindless（`BindlessResources` 注册表：Sampled Images[1024] /
   Storage Images[64] / Storage Buffers[64] / Samplers[1024]，update-after-bind +
   partially-bound，槽位 0 为注册表自带 dummy，注册返回带代数的句柄（`Handle{index, generation}`，
   着色器只用 index 部分），单项注销即回收槽位并使旧句柄失效，换模时 `Clear()` 整表递增代数后重新登记，
   设备不支持 descriptor indexing 时 `Init` 直接失败）；Set 3 Material（全场材质
-  打包为一份 std430 SSBO，GBuffer 阶段由 push 常量的材质索引取用，光照阶段由
+  打包为一份 std430 SSBO，GBuffer 阶段由 instance data 的材质索引取用，光照阶段由
   GBuffer 的材质 ID 附件取用）。纹理的 image/sampler 索引各存在材质 SSBO 中，
   缺失槽位指向实色 dummy 的索引并以 tex_flags 关闭采样。注意 UBO 子区段偏移必须
   满足 `minUniformBufferOffsetAlignment`（实现为 256 对齐，见 `ShaderLayout.hpp`）。

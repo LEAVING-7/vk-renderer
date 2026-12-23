@@ -1,5 +1,4 @@
 #include "app/Renderer.hpp"
-#include "core/Log.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +12,7 @@
 #include <utility>
 
 #include "core/GpuCommon.hpp"
+#include "core/Log.hpp"
 #include "core/MathUtil.hpp"
 #include "render/ShaderLayout.hpp"
 #include "scene/TextureLoader.hpp"
@@ -61,6 +61,13 @@ void Renderer::ParseArgs(int argc, char **argv) {
       screenshot_.directory = argv[++i];
     } else if (std::strcmp(argv[i], "--screenshot-format") == 0 && i + 1 < argc) {
       screenshot_.format = argv[++i];
+    } else if (std::strcmp(argv[i], "--draw-mode") == 0 && i + 1 < argc) {
+      const char *mode = argv[++i];
+      if (std::strcmp(mode, "instanced") == 0) {
+        settings_.indirect_draw = false;
+      } else if (std::strcmp(mode, "indirect") == 0) {
+        settings_.indirect_draw = true;
+      }
     }
   }
 }
@@ -233,8 +240,8 @@ auto Renderer::CreateDescriptorPool() -> bool {
       VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kGBufferCount + 2},
       // Set 1: shadow map + material-id attachment combined samplers.
       VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
-      // Set 3: material SSBO.
-      VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+      // Set 0: three uniform buffers + one instance SSBO per frame slot.
+      VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fif + 1},
   };
   return descriptor_pool_.Init(device_, pool_sizes, fif + 2) == VK_SUCCESS;
 }
@@ -254,7 +261,12 @@ auto Renderer::CreateFrameSets() -> bool {
         VkDescriptorBufferInfo{frame_ubos_[slot].Handle(), offsetof(FrameUniforms, lighting),
                                sizeof(LightingData)},
     };
-    VkWriteDescriptorSet writes[3];
+    if (slot >= instance_buffers_.size()) {
+      vkr::log::Error("frame slot {} has no instance buffer", slot);
+      return false;
+    }
+    const VkDescriptorBufferInfo instance_info{instance_buffers_[slot].Handle(), 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[4];
     for (std::uint32_t binding = 0; binding < 3; ++binding) {
       writes[binding] = VkWriteDescriptorSet{
           .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -265,10 +277,263 @@ auto Renderer::CreateFrameSets() -> bool {
           .pBufferInfo = &infos[binding],
       };
     }
-    set.Update(std::span(writes, 3));
+    writes[3] = VkWriteDescriptorSet{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = set.Handle(),
+        .dstBinding = 3,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &instance_info,
+    };
+    set.Update(std::span(writes, 4));
     frame_sets_.push_back(std::move(set));
   }
   return true;
+}
+
+auto Renderer::EnsureDrawBuffers() -> bool {
+  instance_buffers_.clear();
+  arg_buffers_.clear();
+  std::uint32_t primitive_count = 1;
+  if (scene_ != nullptr) {
+    // Capacity must bound per-frame draw items, which expand per node
+    // occurrence: a mesh shared by several nodes contributes its primitives
+    // once per node, so counting unique meshes would undersize the buffers.
+    std::uint32_t total = 0;
+    for (const GltfSceneNode &node : scene_->nodes) {
+      if (node.mesh >= 0 && static_cast<std::size_t>(node.mesh) < scene_->meshes.size()) {
+        total += static_cast<std::uint32_t>(
+            scene_->meshes[static_cast<std::size_t>(node.mesh)].primitives.size());
+      }
+    }
+    if (total > 0) {
+      primitive_count = total;
+    }
+  }
+  // At least four slots so a frames-in-flight change on swapchain recreate
+  // cannot outgrow the allocation (frame UBOs share the same assumption).
+  const std::uint32_t slots = std::max<std::uint32_t>(swapchain_.FramesInFlight(), 4);
+  instance_buffers_.reserve(slots);
+  arg_buffers_.reserve(slots);
+  for (std::uint32_t slot = 0; slot < slots; ++slot) {
+    vkw::Buffer instance_buffer = allocator_.CreateBuffer(
+        HostBufferDesc(static_cast<VkDeviceSize>(primitive_count * sizeof(InstanceData)),
+                       VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_VERTEX_BUFFER_BIT));
+    if (!instance_buffer) {
+      vkr::log::Error("failed to create instance data buffer");
+      return false;
+    }
+    instance_buffers_.push_back(std::move(instance_buffer));
+    std::array<vkw::Buffer, kArgBufferCount> slot_args{};
+    for (std::uint32_t category = 0; category < kArgBufferCount; ++category) {
+      slot_args[category] = allocator_.CreateBuffer(HostBufferDesc(
+          static_cast<VkDeviceSize>(primitive_count * sizeof(VkDrawIndexedIndirectCommand)),
+          VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT));
+      if (!slot_args[category]) {
+        vkr::log::Error("failed to create indirect argument buffer");
+        return false;
+      }
+    }
+    arg_buffers_.push_back(std::move(slot_args));
+  }
+  return true;
+}
+
+void Renderer::BuildDrawList(const std::vector<glm::mat4> &worlds) {
+  draw_items_.clear();
+  draw_category_bases_.fill(0);
+  draw_category_counts_.fill(0);
+  draw_visible_counts_.fill(0);
+  draw_shadow_visible_count_ = 0;
+  last_draw_calls_ = 0;
+  last_triangles_ = 0;
+  if (scene_ == nullptr || !scene_gpu_.Ready()) {
+    return;
+  }
+  const bool wireframe = settings_.wireframe
+                         && (settings_.indirect_draw ? pipelines_.WireframeAvailable()
+                                                     : pipelines_.WireframeInstancedAvailable());
+  std::function<void(std::int32_t)> visit_subtree = [&](std::int32_t node_index) {
+    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
+    if (!node.visible) {
+      return;
+    }
+    if (node.mesh >= 0 && static_cast<std::size_t>(node.mesh) < scene_->meshes.size()) {
+      const glm::mat4 &world = worlds[static_cast<std::size_t>(node_index)];
+      const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0F;
+      const GltfMesh &mesh = scene_->meshes[static_cast<std::size_t>(node.mesh)];
+      // World bounding sphere of this mesh occurrence (conservative under
+      // non-uniform scale via the largest basis-column length), tested
+      // against both the camera and the light frustum once per node.
+      bool camera_visible = true;
+      bool shadow_visible = true;
+      if (mesh.has_bounds) {
+        const glm::vec3 bounds_min(mesh.bounds_min[0], mesh.bounds_min[1], mesh.bounds_min[2]);
+        const glm::vec3 bounds_max(mesh.bounds_max[0], mesh.bounds_max[1], mesh.bounds_max[2]);
+        const glm::vec3 local_center = (bounds_min + bounds_max) * 0.5F;
+        const float local_radius = glm::length(bounds_max - bounds_min) * 0.5F;
+        const glm::vec3 center = glm::vec3(world * glm::vec4(local_center, 1.0F));
+        const float scale =
+            std::max({glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])),
+                      glm::length(glm::vec3(world[2]))});
+        const float radius = local_radius * scale;
+        camera_visible = camera_frustum_.Intersects(center, radius);
+        shadow_visible = light_frustum_.Intersects(center, radius);
+      }
+      for (const GltfMeshPrimitive &primitive : mesh.primitives) {
+        const GpuMaterial &material = scene_gpu_.Materials()[primitive.material];
+        DrawCategory category = DrawCategory::kOpaque;
+        if (material.alpha_mode == GltfAlphaMode::kBlend) {
+          category = DrawCategory::kTransparent;
+        } else if (wireframe) {
+          category = DrawCategory::kWireframe;
+        } else if (material.double_sided) {
+          category = DrawCategory::kDoubleSided;
+        } else if (mirrored) {
+          category = DrawCategory::kMirrored;
+        }
+        draw_items_.push_back(DrawItem{
+            .first_index = primitive.first_index,
+            .index_count = primitive.index_count,
+            .category = category,
+            .instance = MakeInstanceData(world, static_cast<std::uint32_t>(primitive.material)),
+            .camera_visible = camera_visible,
+            .shadow_visible = shadow_visible,
+        });
+        if (camera_visible) {
+          ++last_draw_calls_;
+          last_triangles_ += primitive.index_count / 3;
+        }
+      }
+    }
+    for (const std::int32_t child : node.children) {
+      visit_subtree(child);
+    }
+  };
+  for (std::size_t i = 0; i < scene_->nodes.size(); ++i) {
+    if (scene_->nodes[i].parent < 0) {
+      visit_subtree(static_cast<std::int32_t>(i));
+    }
+  }
+  // Group by category (counting placement) so instance indices are
+  // contiguous per category and the shadow-casting prefix stays contiguous.
+  for (const DrawItem &item : draw_items_) {
+    ++draw_category_counts_[static_cast<std::uint32_t>(item.category)];
+  }
+  std::uint32_t base = 0;
+  std::array<std::uint32_t, kDrawCategoryCount> cursors{};
+  for (std::uint32_t category = 0; category < kDrawCategoryCount; ++category) {
+    draw_category_bases_[category] = base;
+    cursors[category] = base;
+    base += draw_category_counts_[category];
+  }
+  draw_grouped_.assign(draw_items_.size(), DrawItem{});
+  for (const DrawItem &item : draw_items_) {
+    draw_grouped_[cursors[static_cast<std::uint32_t>(item.category)]++] = item;
+  }
+  draw_items_.swap(draw_grouped_);
+  // Visible counts drive the indirect draw counts (and stats above already
+  // reflect camera visibility).
+  for (const DrawItem &item : draw_items_) {
+    if (item.camera_visible) {
+      ++draw_visible_counts_[static_cast<std::uint32_t>(item.category)];
+    }
+    if (item.shadow_visible && item.category != DrawCategory::kTransparent) {
+      ++draw_shadow_visible_count_;
+    }
+  }
+}
+
+auto Renderer::WriteDrawBuffers(std::uint32_t slot) -> bool {
+  if (slot >= instance_buffers_.size() || slot >= arg_buffers_.size()) {
+    vkr::log::Error("frame slot {} has no draw buffers", slot);
+    return false;
+  }
+  instance_scratch_.clear();
+  instance_scratch_.reserve(draw_items_.size());
+  for (const DrawItem &item : draw_items_) {
+    instance_scratch_.push_back(item.instance);
+  }
+  if (!instance_scratch_.empty() && !instance_buffers_[slot].Write(std::span(instance_scratch_))) {
+    vkr::log::Error("failed to write instance data buffer");
+    return false;
+  }
+  if (!settings_.indirect_draw) {
+    return true;
+  }
+  // Argument generation applies this frame's frustum tests: category args
+  // keep camera-visible items, shadow args keep light-visible casters.
+  // firstInstance carries the global instance index (gl_InstanceID), so
+  // filtered subsets need no contiguity.
+  const auto write_args = [this, slot](std::uint32_t arg_index, std::uint32_t begin,
+                                       std::uint32_t end, bool shadow_filter) -> bool {
+    arg_scratch_.clear();
+    for (std::uint32_t i = begin; i < end; ++i) {
+      const DrawItem &item = draw_items_[i];
+      if (shadow_filter ? !item.shadow_visible : !item.camera_visible) {
+        continue;
+      }
+      arg_scratch_.push_back(VkDrawIndexedIndirectCommand{
+          .indexCount = item.index_count,
+          .instanceCount = 1,
+          .firstIndex = item.first_index,
+          .vertexOffset = 0,
+          .firstInstance = static_cast<std::uint32_t>(i),
+      });
+    }
+    return arg_scratch_.empty()
+           || arg_buffers_[slot][arg_index].Write(std::as_bytes(std::span(arg_scratch_)));
+  };
+  for (std::uint32_t category = 0; category < kDrawCategoryCount; ++category) {
+    const std::uint32_t begin = draw_category_bases_[category];
+    if (!write_args(category, begin, begin + draw_category_counts_[category], false)) {
+      vkr::log::Error("failed to write indirect argument buffer");
+      return false;
+    }
+  }
+  // Shadow args are the opaque categories (instance prefix [0, transparent base)).
+  if (!write_args(kShadowArgIndex, 0,
+                  draw_category_bases_[static_cast<std::uint32_t>(DrawCategory::kTransparent)],
+                  true)) {
+    vkr::log::Error("failed to write shadow indirect argument buffer");
+    return false;
+  }
+  return true;
+}
+
+auto Renderer::CategoryPipeline(DrawCategory category) const -> VkPipeline {
+  if (settings_.indirect_draw) {
+    switch (category) {
+      case DrawCategory::kOpaque:
+        return pipelines_.Opaque();
+      case DrawCategory::kDoubleSided:
+        return pipelines_.OpaqueDoubleSided();
+      case DrawCategory::kMirrored:
+        return pipelines_.OpaqueMirrored();
+      case DrawCategory::kWireframe:
+        return pipelines_.Wireframe();
+      case DrawCategory::kTransparent:
+        return pipelines_.Transparent();
+      case DrawCategory::kCount:
+        break;
+    }
+  } else {
+    switch (category) {
+      case DrawCategory::kOpaque:
+        return pipelines_.OpaqueInstanced();
+      case DrawCategory::kDoubleSided:
+        return pipelines_.OpaqueDoubleSidedInstanced();
+      case DrawCategory::kMirrored:
+        return pipelines_.OpaqueMirroredInstanced();
+      case DrawCategory::kWireframe:
+        return pipelines_.WireframeInstanced();
+      case DrawCategory::kTransparent:
+        return pipelines_.TransparentInstanced();
+      case DrawCategory::kCount:
+        break;
+    }
+  }
+  return VK_NULL_HANDLE;
 }
 
 void Renderer::UpdatePassSet() {
@@ -373,7 +638,8 @@ auto Renderer::LoadModel(const std::string &path) -> bool {
 
   scene_ = std::move(new_scene);
   model_path_ = path;
-  if (!CreateDescriptorPool() || !CreateFrameSets() || !CreatePassSet() || !RegisterEnvironment()
+  if (!CreateDescriptorPool() || !EnsureDrawBuffers() || !CreateFrameSets() || !CreatePassSet()
+      || !RegisterEnvironment()
       || !scene_gpu_.Upload(device_, allocator_, uploader_, bindless_, descriptor_pool_,
                             material_layout_, *scene_)) {
     vkr::log::Error("LoadModel: GPU upload failed for '{}'", path);
@@ -404,8 +670,18 @@ auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
     };
   };
-  const std::array<VkDescriptorSetLayoutBinding, 3> frame_bindings = {
-      make_ubo_binding(0), make_ubo_binding(1), make_ubo_binding(2)};
+  const std::array<VkDescriptorSetLayoutBinding, 4> frame_bindings = {
+      make_ubo_binding(0),
+      make_ubo_binding(1),
+      make_ubo_binding(2),
+      // Instance data SSBO (indirect vertex shader reads it in vertex stage).
+      VkDescriptorSetLayoutBinding{
+          .binding = 3,
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+      },
+  };
   if (frame_layout_.Init(device_, frame_bindings) != VK_SUCCESS) {
     return false;
   }
@@ -560,7 +836,7 @@ auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
     }
     frame_ubos_.push_back(std::move(ubo));
   }
-  if (!CreateFrameSets() || !CreatePassSet()) {
+  if (!EnsureDrawBuffers() || !CreateFrameSets() || !CreatePassSet()) {
     return false;
   }
 
@@ -682,6 +958,7 @@ auto Renderer::PrepareFrameUniforms(std::uint32_t slot) -> Result {
     light_view_proj = light_proj * light_view;
     shadow_texel_world = (max_x - min_x) / static_cast<float>(kShadowMapSize);
   }
+  light_view_proj_ = light_view_proj;
   std::memcpy(uniforms.lighting.light_view_proj, glm::value_ptr(light_view_proj),
               sizeof(uniforms.lighting.light_view_proj));
   uniforms.lighting.shadow_params[1] = shadow_texel_world;
@@ -704,7 +981,7 @@ auto Renderer::BuildWorldMatrices() const -> std::vector<glm::mat4> {
   return worlds;
 }
 
-void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4> &worlds,
+void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4> &,
                                 std::uint32_t slot) {
   // Directional shadow pass (depth only): visible geometry casts, except
   // BLEND materials (glass would otherwise cast a solid shadow). The map
@@ -718,37 +995,32 @@ void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4
   const VkExtent2D shadow_extent{kShadowMapSize, kShadowMapSize};
   vkw::CmdBeginRendering(device_, cmd, shadow_extent, {}, &shadow_attachment);
   vkw::CmdSetViewportScissor(device_, cmd, shadow_extent);
-  vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_.Shadow());
+  vkw::CmdBindPipeline(
+      device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+      settings_.indirect_draw ? pipelines_.Shadow() : pipelines_.ShadowInstanced());
   vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_.VertexBuffer().Handle(), 0);
   vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_.IndexBuffer().Handle(), 0,
                           scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   BindAllSets(cmd, slot);
-  std::function<void(std::int32_t)> shadow_subtree = [&](std::int32_t node_index) {
-    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
-    if (!node.visible) {
-      return;
+  // Shadow casters are the opaque draw categories (instance prefix
+  // [0, transparent base)), light-frustum filtered in WriteDrawBuffers.
+  if (settings_.indirect_draw) {
+    if (draw_shadow_visible_count_ > 0) {
+      device_->vkCmdDrawIndexedIndirect(cmd, arg_buffers_[slot][kShadowArgIndex].Handle(), 0,
+                                        draw_shadow_visible_count_,
+                                        sizeof(VkDrawIndexedIndirectCommand));
     }
-    if (node.mesh >= 0 && static_cast<std::size_t>(node.mesh) < scene_->meshes.size()) {
-      const glm::mat4 &world = worlds[static_cast<std::size_t>(node_index)];
-      for (const GltfMeshPrimitive &primitive :
-           scene_->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-        if (scene_gpu_.Materials()[primitive.material].alpha_mode == GltfAlphaMode::kBlend) {
-          continue;
-        }
-        const PushConstants push =
-            MakePushConstants(world, static_cast<std::uint32_t>(primitive.material));
-        vkw::CmdPushConstants(device_, cmd, pipelines_.Layout().Handle(),
-                              VK_SHADER_STAGE_VERTEX_BIT, push);
-        vkw::CmdDrawIndexed(device_, cmd, primitive.index_count, 1, primitive.first_index, 0, 0);
+  } else {
+    const std::uint32_t shadow_count =
+        draw_category_bases_[static_cast<std::uint32_t>(DrawCategory::kTransparent)];
+    for (std::uint32_t i = 0; i < shadow_count; ++i) {
+      const DrawItem &item = draw_items_[i];
+      if (!item.shadow_visible) {
+        continue;
       }
-    }
-    for (const std::int32_t child : node.children) {
-      shadow_subtree(child);
-    }
-  };
-  for (std::size_t i = 0; i < scene_->nodes.size(); ++i) {
-    if (scene_->nodes[i].parent < 0) {
-      shadow_subtree(static_cast<std::int32_t>(i));
+      vkw::CmdBindVertexBuffer(device_, cmd, 1, instance_buffers_[slot].Handle(),
+                               static_cast<VkDeviceSize>(i * sizeof(InstanceData)));
+      vkw::CmdDrawIndexed(device_, cmd, item.index_count, 1, item.first_index, 0, 0);
     }
   }
   vkw::CmdEndRendering(device_, cmd);
@@ -760,7 +1032,7 @@ void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4
                        vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
 }
 
-void Renderer::RecordGBufferPass(VkCommandBuffer cmd, const std::vector<glm::mat4> &worlds,
+void Renderer::RecordGBufferPass(VkCommandBuffer cmd, const std::vector<glm::mat4> &,
                                  std::uint32_t slot) {
   // Opaque + alpha-tested geometry writes the GBuffer MRTs and depth;
   // BLEND materials are drawn forward into HDR after lighting. The pass
@@ -788,59 +1060,41 @@ void Renderer::RecordGBufferPass(VkCommandBuffer cmd, const std::vector<glm::mat
                             scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   }
 
-  last_draw_calls_ = 0;
-  last_triangles_ = 0;
-  auto draw_node_mesh = [&](std::int32_t node_index) {
-    if (!scene_gpu_.Ready()) {
-      return;
-    }
-    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
-    if (node.mesh < 0 || static_cast<std::size_t>(node.mesh) >= scene_->meshes.size()) {
-      return;
-    }
-    const glm::mat4 &world = worlds[static_cast<std::size_t>(node_index)];
-    const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0F;
-    const GltfMesh &mesh = scene_->meshes[static_cast<std::size_t>(node.mesh)];
-    for (const GltfMeshPrimitive &primitive : mesh.primitives) {
-      const GpuMaterial &material = scene_gpu_.Materials()[primitive.material];
-      if (material.alpha_mode == GltfAlphaMode::kBlend) {
-        continue;  // deferred to the forward transparency pass
+  // Draw-list driven: items are grouped by category in instance order.
+  // (Draw-call/triangle stats are counted in BuildDrawList.)
+  if (scene_gpu_.Ready()) {
+    if (settings_.indirect_draw) {
+      for (std::uint32_t category_index = 0;
+           category_index < static_cast<std::uint32_t>(DrawCategory::kTransparent);
+           ++category_index) {
+        const std::uint32_t count = draw_visible_counts_[category_index];
+        if (count == 0) {
+          continue;
+        }
+        const auto category = static_cast<DrawCategory>(category_index);
+        vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                             CategoryPipeline(category));
+        device_->vkCmdDrawIndexedIndirect(cmd, arg_buffers_[slot][category_index].Handle(), 0,
+                                          count, sizeof(VkDrawIndexedIndirectCommand));
       }
-      VkPipeline pipeline = VK_NULL_HANDLE;
-      if (settings_.wireframe && pipelines_.WireframeAvailable()) {
-        pipeline = pipelines_.Wireframe();
-      } else if (material.double_sided) {
-        pipeline = pipelines_.OpaqueDoubleSided();
-      } else if (mirrored) {
-        pipeline = pipelines_.OpaqueMirrored();
-      } else {
-        pipeline = pipelines_.Opaque();
+    } else {
+      const std::uint32_t opaque_end =
+          draw_category_bases_[static_cast<std::uint32_t>(DrawCategory::kTransparent)];
+      VkPipeline bound_pipeline = VK_NULL_HANDLE;
+      for (std::uint32_t i = 0; i < opaque_end; ++i) {
+        const DrawItem &item = draw_items_[i];
+        if (!item.camera_visible) {
+          continue;
+        }
+        const VkPipeline pipeline = CategoryPipeline(item.category);
+        if (pipeline != bound_pipeline) {
+          vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+          bound_pipeline = pipeline;
+        }
+        vkw::CmdBindVertexBuffer(device_, cmd, 1, instance_buffers_[slot].Handle(),
+                                 static_cast<VkDeviceSize>(i * sizeof(InstanceData)));
+        vkw::CmdDrawIndexed(device_, cmd, item.index_count, 1, item.first_index, 0, 0);
       }
-      vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-      const PushConstants push =
-          MakePushConstants(world, static_cast<std::uint32_t>(primitive.material));
-      vkw::CmdPushConstants(device_, cmd, pipelines_.Layout().Handle(), VK_SHADER_STAGE_VERTEX_BIT,
-                            push);
-      vkw::CmdDrawIndexed(device_, cmd, primitive.index_count, 1, primitive.first_index, 0, 0);
-      ++last_draw_calls_;
-      last_triangles_ += primitive.index_count / 3;
-    }
-  };
-  // Depth-first traversal honoring editor visibility (invisible subtrees are
-  // skipped entirely).
-  std::function<void(std::int32_t)> visit_subtree = [&](std::int32_t node_index) {
-    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
-    if (!node.visible) {
-      return;
-    }
-    draw_node_mesh(node_index);
-    for (const std::int32_t child : node.children) {
-      visit_subtree(child);
-    }
-  };
-  for (std::size_t i = 0; i < scene_->nodes.size(); ++i) {
-    if (scene_->nodes[i].parent < 0) {
-      visit_subtree(static_cast<std::int32_t>(i));
     }
   }
   vkw::CmdEndRendering(device_, cmd);
@@ -902,44 +1156,30 @@ void Renderer::RecordTransparencyPass(VkCommandBuffer cmd, const std::vector<glm
                             scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   }
 
-  auto draw_node_mesh = [&](std::int32_t node_index) {
-    if (!scene_gpu_.Ready()) {
-      return;
-    }
-    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
-    if (node.mesh < 0 || static_cast<std::size_t>(node.mesh) >= scene_->meshes.size()) {
-      return;
-    }
-    const glm::mat4 &world = worlds[static_cast<std::size_t>(node_index)];
-    const GltfMesh &mesh = scene_->meshes[static_cast<std::size_t>(node.mesh)];
-    for (const GltfMeshPrimitive &primitive : mesh.primitives) {
-      const GpuMaterial &material = scene_gpu_.Materials()[primitive.material];
-      if (material.alpha_mode != GltfAlphaMode::kBlend) {
-        continue;
+  // Transparent draws come from the draw list's transparent category.
+  if (scene_gpu_.Ready()) {
+    const std::uint32_t category_index = static_cast<std::uint32_t>(DrawCategory::kTransparent);
+    const std::uint32_t begin = draw_category_bases_[category_index];
+    const std::uint32_t count = draw_visible_counts_[category_index];
+    if (settings_.indirect_draw) {
+      if (count > 0) {
+        vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                             pipelines_.Transparent());
+        device_->vkCmdDrawIndexedIndirect(cmd, arg_buffers_[slot][category_index].Handle(), 0,
+                                          count, sizeof(VkDrawIndexedIndirectCommand));
       }
-      vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_.Transparent());
-      const PushConstants push =
-          MakePushConstants(world, static_cast<std::uint32_t>(primitive.material));
-      vkw::CmdPushConstants(device_, cmd, pipelines_.Layout().Handle(), VK_SHADER_STAGE_VERTEX_BIT,
-                            push);
-      vkw::CmdDrawIndexed(device_, cmd, primitive.index_count, 1, primitive.first_index, 0, 0);
-      ++last_draw_calls_;
-      last_triangles_ += primitive.index_count / 3;
-    }
-  };
-  std::function<void(std::int32_t)> visit_subtree = [&](std::int32_t node_index) {
-    const GltfSceneNode &node = scene_->nodes[static_cast<std::size_t>(node_index)];
-    if (!node.visible) {
-      return;
-    }
-    draw_node_mesh(node_index);
-    for (const std::int32_t child : node.children) {
-      visit_subtree(child);
-    }
-  };
-  for (std::size_t i = 0; i < scene_->nodes.size(); ++i) {
-    if (scene_->nodes[i].parent < 0) {
-      visit_subtree(static_cast<std::int32_t>(i));
+    } else if (count > 0) {
+      vkw::CmdBindPipeline(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                           pipelines_.TransparentInstanced());
+      for (std::uint32_t i = begin; i < begin + draw_category_counts_[category_index]; ++i) {
+        const DrawItem &item = draw_items_[i];
+        if (!item.camera_visible) {
+          continue;
+        }
+        vkw::CmdBindVertexBuffer(device_, cmd, 1, instance_buffers_[slot].Handle(),
+                                 static_cast<VkDeviceSize>(i * sizeof(InstanceData)));
+        vkw::CmdDrawIndexed(device_, cmd, item.index_count, 1, item.first_index, 0, 0);
+      }
     }
   }
 
@@ -1186,6 +1426,18 @@ auto Renderer::RenderFrame() -> Result {
   // Computed after the UI build so same-frame inspector edits apply
   // immediately.
   const std::vector<glm::mat4> worlds = BuildWorldMatrices();
+  {
+    const float aspect = extent.height > 0
+                             ? static_cast<float>(extent.width) / static_cast<float>(extent.height)
+                             : 1.0F;
+    camera_frustum_ =
+        Frustum::FromViewProj(camera_.ProjectionMatrix(aspect) * camera_.ViewMatrix());
+    light_frustum_ = Frustum::FromViewProj(light_view_proj_);
+  }
+  BuildDrawList(worlds);
+  if (!WriteDrawBuffers(slot)) {
+    return Result::kFailure;
+  }
 
   const VkCommandBuffer cmd = command_buffers_[slot];
   std::optional<vkw::Buffer> capture_buffer;  // set below when a capture is requested
@@ -1502,6 +1754,8 @@ void Renderer::Shutdown(bool success) {
   ui_.Shutdown(device_);
   scene_gpu_.Shutdown(bindless_);
   frame_sets_.clear();
+  instance_buffers_.clear();
+  arg_buffers_.clear();
   pass_set_.Reset();
   bindless_.Shutdown();
   frame_ubos_.clear();

@@ -62,8 +62,40 @@ static_assert(sizeof(FrameData) == 64);
 static_assert(sizeof(LightingData) == 128);
 static_assert(sizeof(FrameUniforms) == 768);
 
+// Set 0, binding 3: per-draw instance data (one entry per primitive draw).
+// The same 128-byte record feeds both draw modes: as SSBO array elements
+// indexed by gl_InstanceID (indirect mode, the index travels in each
+// argument's firstInstance field) and as instanced vertex attributes
+// (direct instanced mode, model/normal columns at locations 4-10, material
+// index at location 11).
+struct InstanceData {
+  glm::mat4 model;
+  glm::vec4 normal_col0;
+  glm::vec4 normal_col1;
+  glm::vec4 normal_col2;
+  std::uint32_t material_index = 0;
+  std::uint32_t pad0 = 0;
+  std::uint32_t pad1 = 0;
+  std::uint32_t pad2 = 0;
+};
+
+static_assert(sizeof(InstanceData) == 128);
+static_assert(offsetof(InstanceData, normal_col0) == 64);
+static_assert(offsetof(InstanceData, material_index) == 112);
+
+inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index) -> InstanceData {
+  const glm::mat4 normal = NormalMatrix(world);
+  return InstanceData{
+      .model = world,
+      .normal_col0 = glm::vec4(normal[0]),
+      .normal_col1 = glm::vec4(normal[1]),
+      .normal_col2 = glm::vec4(normal[2]),
+      .material_index = material_index,
+  };
+}
+
 // Set 3, binding 0: one entry per glTF material (std430), indexed by the
-// per-draw material index pushed from the vertex shader / read from the
+// per-draw material index from the instance data / read from the
 // GBuffer material-id attachment in the lighting pass.
 struct MaterialData {
   float base_color[4] = {};

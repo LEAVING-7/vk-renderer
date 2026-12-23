@@ -11,10 +11,12 @@
 namespace vkr {
 
 // Owns the shared pipeline layout (set 0 frame / set 1 pass / set 2 bindless
-// / set 3 materials) and every pipeline variant of the deferred renderer:
-// the GBuffer geometry variants, the forward transparent pass, the deferred
-// lighting and tonemap fullscreen passes, the selection highlight and the
-// shadow pass.
+// / set 3 materials) and every pipeline variant of the deferred renderer.
+// Scene pipelines come in two draw-mode flavours sharing the same fragment
+// stages: indirect (per-instance data from the set-0 SSBO, drawn with
+// vkCmdDrawIndexedIndirect) and instanced (per-instance data as vertex-input
+// attributes, drawn with vkCmdDrawIndexed). Lighting/tonemap/highlight are
+// mode-independent (highlight keeps legacy push-constant draws).
 class PipelineSet final {
  public:
   PipelineSet() = default;
@@ -42,7 +44,7 @@ class PipelineSet final {
     return layout_;
   }
 
-  // GBuffer geometry variants (opaque + alpha-tested materials).
+  // GBuffer geometry variants (opaque + alpha-tested materials), indirect.
   [[nodiscard]]
   auto Opaque() const -> VkPipeline {
     return opaque_.Handle();
@@ -63,10 +65,36 @@ class PipelineSet final {
     return wireframe_.Handle();
   }
 
-  // Forward transparent pass into the HDR target.
+  // Instanced-draw counterparts of the GBuffer variants above.
+  [[nodiscard]]
+  auto OpaqueInstanced() const -> VkPipeline {
+    return opaque_instanced_.Handle();
+  }
+
+  [[nodiscard]]
+  auto OpaqueDoubleSidedInstanced() const -> VkPipeline {
+    return opaque_double_sided_instanced_.Handle();
+  }
+
+  [[nodiscard]]
+  auto OpaqueMirroredInstanced() const -> VkPipeline {
+    return opaque_mirrored_instanced_.Handle();
+  }
+
+  [[nodiscard]]
+  auto WireframeInstanced() const -> VkPipeline {
+    return wireframe_instanced_.Handle();
+  }
+
+  // Forward transparent pass into the HDR target (indirect / instanced).
   [[nodiscard]]
   auto Transparent() const -> VkPipeline {
     return transparent_.Handle();
+  }
+
+  [[nodiscard]]
+  auto TransparentInstanced() const -> VkPipeline {
+    return transparent_instanced_.Handle();
   }
 
   // Deferred lighting (GBuffer -> HDR) and final tonemap (HDR -> swapchain).
@@ -85,9 +113,15 @@ class PipelineSet final {
     return highlight_.Handle();
   }
 
+  // Depth-only shadow pass (indirect / instanced).
   [[nodiscard]]
   auto Shadow() const -> VkPipeline {
     return shadow_.Handle();
+  }
+
+  [[nodiscard]]
+  auto ShadowInstanced() const -> VkPipeline {
+    return shadow_instanced_.Handle();
   }
 
   [[nodiscard]]
@@ -95,19 +129,34 @@ class PipelineSet final {
     return wireframe_available_;
   }
 
+  [[nodiscard]]
+  auto WireframeInstancedAvailable() const -> bool {
+    return wireframe_instanced_available_;
+  }
+
  private:
   vkw::PipelineLayout layout_;
+  // Indirect variants (instance data from SSBO).
   vkw::GraphicsPipeline opaque_;
   vkw::GraphicsPipeline opaque_double_sided_;
   // CCW front face for mirrored (negative-determinant) nodes.
   vkw::GraphicsPipeline opaque_mirrored_;
   vkw::GraphicsPipeline transparent_;
   vkw::GraphicsPipeline wireframe_;
-  vkw::GraphicsPipeline highlight_;
   vkw::GraphicsPipeline shadow_;
+  // Instanced variants (instance data as vertex input).
+  vkw::GraphicsPipeline opaque_instanced_;
+  vkw::GraphicsPipeline opaque_double_sided_instanced_;
+  vkw::GraphicsPipeline opaque_mirrored_instanced_;
+  vkw::GraphicsPipeline transparent_instanced_;
+  vkw::GraphicsPipeline wireframe_instanced_;
+  vkw::GraphicsPipeline shadow_instanced_;
+  // Mode-independent passes.
+  vkw::GraphicsPipeline highlight_;
   vkw::GraphicsPipeline lighting_;
   vkw::GraphicsPipeline tonemap_;
   bool wireframe_available_ = false;
+  bool wireframe_instanced_available_ = false;
 };
 
 }  // namespace vkr
