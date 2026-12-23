@@ -1,4 +1,5 @@
-#include "Screenshot.hpp"
+#include "platform/Screenshot.hpp"
+#include "core/Log.hpp"
 
 #include <filesystem>
 #include <span>
@@ -27,7 +28,7 @@ auto ScreenshotConfig::Configure(vkw::InstanceCreateInfo &create_info) -> bool {
     std::error_code error;
     std::filesystem::create_directories(directory, error);
     if (error) {
-      vkw::ReportError("screenshot: failed to create directory '{}': {}", directory,
+      vkr::log::Error("screenshot: failed to create directory '{}': {}", directory,
                        error.message());
       return false;
     }

@@ -1,0 +1,272 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "vk-renderer animated_cube example"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "animated-cube",
+      "nodes": [
+        0,
+        2
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "AnimatedCubeRoot",
+      "children": [
+        1
+      ]
+    },
+    {
+      "name": "Spinner",
+      "mesh": 0
+    },
+    {
+      "name": "Camera",
+      "camera": 0,
+      "matrix": [
+        0.8221921916437787,
+        0.0,
+        -0.5692099788303083,
+        0,
+        -0.1653486314986325,
+        0.956878654505975,
+        -0.23883691216469136,
+        0,
+        0.5446648786745198,
+        0.29048793529307726,
+        0.7867381580854176,
+        0,
+        4.5,
+        3.0,
+        6.5,
+        1
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "name": "Cube",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "indices": 3,
+          "material": 0
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "CubePaint",
+      "doubleSided": false,
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.2,
+          0.5,
+          0.9,
+          1.0
+        ],
+        "metallicFactor": 0.1,
+        "roughnessFactor": 0.35
+      }
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "cube.bin",
+      "byteLength": 960
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 288,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 576,
+      "byteLength": 192,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 768,
+      "byteLength": 72,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 840,
+      "byteLength": 8
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 848,
+      "byteLength": 32
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 880,
+      "byteLength": 12
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 892,
+      "byteLength": 36
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 928,
+      "byteLength": 8
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 936,
+      "byteLength": 24
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3",
+      "min": [
+        -0.75,
+        -0.75,
+        -0.75
+      ],
+      "max": [
+        0.75,
+        0.75,
+        0.75
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5123,
+      "count": 36,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 2,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5126,
+      "count": 2,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 6,
+      "componentType": 5126,
+      "count": 3,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 7,
+      "componentType": 5126,
+      "count": 3,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 8,
+      "componentType": 5126,
+      "count": 2,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 9,
+      "componentType": 5126,
+      "count": 2,
+      "type": "VEC3"
+    }
+  ],
+  "cameras": [
+    {
+      "name": "Camera",
+      "type": "perspective",
+      "perspective": {
+        "yfov": 0.7,
+        "znear": 0.1,
+        "zfar": 100.0
+      }
+    }
+  ],
+  "animations": [
+    {
+      "name": "Spin",
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 1,
+            "path": "rotation"
+          }
+        },
+        {
+          "sampler": 1,
+          "target": {
+            "node": 1,
+            "path": "translation"
+          }
+        },
+        {
+          "sampler": 2,
+          "target": {
+            "node": 1,
+            "path": "scale"
+          }
+        }
+      ],
+      "samplers": [
+        {
+          "input": 4,
+          "output": 5,
+          "interpolation": "LINEAR"
+        },
+        {
+          "input": 6,
+          "output": 7,
+          "interpolation": "LINEAR"
+        },
+        {
+          "input": 8,
+          "output": 9,
+          "interpolation": "STEP"
+        }
+      ]
+    }
+  ]
+}
