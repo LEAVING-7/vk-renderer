@@ -1,3 +1,6 @@
 [submodule "third_party/vkwrap"]
 	path = third_party/vkwrap
 	url = https://github.com/LEAVING-7/vkwrap.git
+[submodule "third_party/SDL"]
+	path = third_party/SDL
+	url = https://github.com/libsdl-org/SDL.git
