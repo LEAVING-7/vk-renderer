@@ -23,4 +23,4 @@ cmake --build build/win-clang-debug
 KTX 通过本机安装的 KTX-Software CMake 包引入（不使用子模块），可用
 `-DKTX_DIR=...` 或 `KTX_SDK` 环境变量指向其 `lib/cmake/ktx` 目录。
 
-完整模块划分、命令行参数、渲染与资源生命周期说明见 [AGENTS.md](AGENTS.md)。
+完整模块划分、命令行参数、渲染与资源生命周期说明及后续 TODO 见 [AGENTS.md](AGENTS.md)。

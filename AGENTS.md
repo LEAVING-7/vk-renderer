@@ -226,11 +226,35 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
 - **ImGui 后端注意**：以 `IMGUI_IMPL_VULKAN_USE_VOLK` 编译（链接 `vkwrap_volk`），初始化前
   调用 `volkLoadInstance`/`volkLoadDevice`；后端使用动态渲染。`DebugUi` 的销毁由
   `Application::Shutdown` 在设备空闲后调用 `DebugUi::Shutdown(device)`。
+
+## TODO（设计文档后续步骤）
+
+以下按设计文档第 6/7/8/9 节的后续路线记录，当前均未实现或仅为近似实现：
+
+- [ ] **GPU culling**：CPU 包围球剔除改为 compute 剔除，并用 `vkCmdDrawIndexedIndirectCount`
+  写入绘制参数；之后再做 Hi-Z 遮挡剔除。
+- [ ] **点光源 / 聚光灯**：在 `LightingData`/场景层支持多光源，随后做 clustered lighting；
+  当前只有方向光。
+- [ ] **TAA / Bloom / 独立 Exposure**：按目标帧结构接入 TAA、Bloom 与独立曝光 pass；
+  当前仅 ACES 曝光在 tonemap 中完成。
+- [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，
+  允许 GBuffer 作为 transient attachment；提供关闭 AO 等邻域效果的开关，并在真机测带宽，
+  必要时再评估 forward+。
+- [ ] **独立 Sky pass**：将天空/背景从 lighting 的 `clear_color` 分支拆成独立 pass。
+- [ ] **精确 GTAO**：当前 `AoPass` 为屏幕空间半球采样近似（深度 + GBuffer 法线），后续替换为
+  完整 GTAO horizon 搜索，并保持可关闭。
+- [ ] **环境烘焙迁移到 compute**：当前 `gpu/EnvironmentBaker` 用一次全屏渲染烘焙 SH9
+  辐照度、GGX 预滤波与 DFG LUT；后续可改为 compute shader 预计算并缓存到磁盘。
+- [ ] **`RenderScene` 增量更新**：object buffer/材质表按脏区间更新，避免每帧重建绘制列表；
+  当前 `DrawList` 每帧从 `Scene` + `RenderScene` 生成实例数据和间接参数。
+- [ ] **跨模型多模型场景**：支持加载多个不同 `ModelData` 并在同一 `Scene`/`RenderScene`
+  中引用多个资产；当前 `Scene::AppendInstance` 仅支持同一模型多实例，动画映射也只针对
+  已加载的单一 `ModelData`。
+- [ ] **单光源之外的阴影/照明扩展**：CSM 目前是单方向光 3 级级联；引入多光源后需要
+  为点光/聚光增加对应阴影方案。
+
+## 验证与约定补充
+
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
   synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、拖放/重载
   和 resize 路径都应在 validation 下无错误、退出无对象泄漏。
-- **暂未实现（设计文档后续步骤）**：compute 剔除/Hi-Z、clustered 点光/聚光、
-  TAA/Bloom、Vulkan 1.4 dynamic rendering local read（移动端 tile 优化）、独立 Sky pass、
-  精确 GTAO 与 `RenderScene` 增量 object-buffer 脏区间更新、跨不同 `ModelData` 的多模型
-  场景（`Scene::AppendInstance` 目前支持同一模型多实例）；这些可在现有 pass/资源结构上
-  继续增量添加。
