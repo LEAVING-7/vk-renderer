@@ -6,11 +6,12 @@
 
 #include "core/AppState.hpp"
 #include "core/GpuCommon.hpp"
-#include "core/MathUtil.hpp"
 #include "render/FrameResources.hpp"
 #include "render/RenderScene.hpp"
 #include "render/ShaderLayout.hpp"
 #include "scene/Scene.hpp"
+
+#include <glm/glm.hpp>
 
 namespace vkr {
 
@@ -28,22 +29,23 @@ struct DrawItem {
   std::uint32_t index_count = 0;
   DrawCategory category = DrawCategory::kOpaque;
   InstanceData instance{};
-  bool camera_visible = true;
-  bool shadow_visible = true;
+  glm::vec4 center_radius{};  // world-space bounding sphere used by GPU culling
+  glm::vec4 bounds_min{};     // world-space AABB for Hi-Z screen/depth bounds
+  glm::vec4 bounds_max{};
+  bool has_bounds = false;
   float sort_depth = 0.0F;  // view-space z (more negative = farther)
 };
 
 // Builds the per-frame draw list from Scene + RenderScene: visibility
-// classification, frustum culling, grouping by GL state category and
-// back-to-front sorting of transparent items. Writes instance data and
-// indirect arguments into the frame slot's buffers.
+// classification, grouping by GL state category and back-to-front sorting of
+// transparent items. Frustum/Hi-Z culling happens on the GPU from the uploaded
+// cull items; this class writes instance data and cull metadata into the frame
+// slot's buffers.
 class DrawList final {
  public:
   static constexpr std::uint32_t kCategoryCount = static_cast<std::uint32_t>(DrawCategory::kCount);
 
-  auto Build(const Scene &scene, const RenderScene &render_scene,
-             const std::array<Frustum, kShadowCascadeCount> &shadow_frusta,
-             const Frustum &camera_frustum, const glm::mat4 &view_matrix,
+  auto Build(const Scene &scene, const RenderScene &render_scene, const glm::mat4 &view_matrix,
              const RenderSettings &settings, bool wireframe_available) -> void;
 
   auto Write(FrameResources &resources, std::uint32_t slot) -> bool;
@@ -59,13 +61,13 @@ class DrawList final {
   }
 
   [[nodiscard]]
-  auto VisibleCount(DrawCategory category) const -> std::uint32_t {
-    return visible_counts_[static_cast<std::uint32_t>(category)];
+  auto ItemCount() const -> std::uint32_t {
+    return static_cast<std::uint32_t>(items_.size());
   }
 
   [[nodiscard]]
-  auto ShadowVisibleCount() const -> std::uint32_t {
-    return shadow_visible_count_;
+  auto TransparentCount() const -> std::uint32_t {
+    return CategoryCount(DrawCategory::kTransparent);
   }
 
   [[nodiscard]]
@@ -73,26 +75,12 @@ class DrawList final {
     return items_;
   }
 
-  [[nodiscard]]
-  auto CameraDrawCalls() const -> std::uint32_t {
-    return camera_draw_calls_;
-  }
-
-  [[nodiscard]]
-  auto VisibleTriangles() const -> std::uint32_t {
-    return visible_triangles_;
-  }
-
  private:
   std::vector<DrawItem> items_;
   std::array<std::uint32_t, kCategoryCount> category_bases_{};
   std::array<std::uint32_t, kCategoryCount> category_counts_{};
-  std::array<std::uint32_t, kCategoryCount> visible_counts_{};
-  std::uint32_t shadow_visible_count_ = 0;
-  std::uint32_t camera_draw_calls_ = 0;
-  std::uint32_t visible_triangles_ = 0;
   std::vector<InstanceData> instance_scratch_;
-  std::vector<VkDrawIndexedIndirectCommand> arg_scratch_;
+  std::vector<CullItem> cull_item_scratch_;
 };
 
 }  // namespace vkr

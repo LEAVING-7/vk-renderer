@@ -14,7 +14,10 @@
 #include "render/RenderTargets.hpp"
 #include "render/ShadowCascades.hpp"
 #include "render/passes/AoPass.hpp"
+#include "render/passes/CullPass.hpp"
+#include "render/passes/DepthPrepassPass.hpp"
 #include "render/passes/GBufferPass.hpp"
+#include "render/passes/HiZPass.hpp"
 #include "render/passes/LightingPass.hpp"
 #include "render/passes/ShadowPass.hpp"
 #include "render/passes/TonemapPass.hpp"
@@ -127,7 +130,10 @@ class Renderer final {
   FrameLoop frame_loop_;
   PassLayouts layouts_;
   RenderTargets targets_;
+  CullPass cull_pass_;
   ShadowPass shadow_pass_;
+  DepthPrepassPass depth_prepass_pass_;
+  HiZPass hiz_pass_;
   GBufferPass gbuffer_pass_;
   AoPass ao_pass_;
   LightingPass lighting_pass_;

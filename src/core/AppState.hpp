@@ -47,6 +47,7 @@ struct AnimationState {
 struct RenderSettings {
   bool wireframe = false;
   bool shadow_enabled = true;
+  bool occlusion_culling = true;  // depth prepass + Hi-Z occlusion cull
   bool vsync = true;
   bool capture_screenshot = false;                     // one-shot: renderer captures then clears
   float clear_color[4] = {0.36F, 0.34F, 0.29F, 1.0F};  // warm studio backdrop tone
@@ -72,14 +73,16 @@ struct FrameStats {
 // first completed frame's results are available.
 struct PassTimings {
   bool valid = false;
+  float cull_ms = 0.0F;
   float shadow_ms = 0.0F;
+  float hiz_ms = 0.0F;  // depth prepass + Hi-Z pyramid + occlusion cull
   float gbuffer_ms = 0.0F;
   float ao_ms = 0.0F;
   float lighting_ms = 0.0F;
   float transparency_ms = 0.0F;
   float tonemap_ms = 0.0F;
   float ui_ms = 0.0F;
-  float total_ms = 0.0F;  // shadow start -> UI end, GPU timeline
+  float total_ms = 0.0F;  // cull start -> UI end, GPU timeline
 };
 
 }  // namespace vkr

@@ -11,6 +11,7 @@ namespace vkr {
 //   set 1: pass inputs (push descriptors, written per pass)
 //   set 2: bindless sampled images/samplers (persistent context set)
 // Push constants: 128-byte vertex block (highlight transform / shadow matrix).
+// Compute culling uses its own layout with a compute-stage push constant range.
 class PassLayouts final {
  public:
   PassLayouts() = default;

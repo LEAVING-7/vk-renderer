@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <vector>
 
 #include "vkw/Allocator.hpp"
 #include "vkw/Device.hpp"
@@ -9,8 +11,9 @@
 
 namespace vkr {
 
-// Size-dependent deferred targets: depth, compact GBuffer RT0..RT3 and HDR.
-// All images are kept in VK_IMAGE_LAYOUT_GENERAL.
+// Size-dependent deferred targets: depth, compact GBuffer RT0..RT3, HDR and
+// the max-depth Hi-Z pyramid (R32_SFLOAT mip chain). All images are kept in
+// VK_IMAGE_LAYOUT_GENERAL.
 class RenderTargets final {
  public:
   static constexpr std::array<VkFormat, 4> kPreferredFormats = {
@@ -89,8 +92,34 @@ class RenderTargets final {
     return ao_view_.Handle();
   }
 
+  [[nodiscard]]
+  auto HiZAvailable() const -> bool {
+    return hiz_available_;
+  }
+
+  [[nodiscard]]
+  auto HiZImage() const -> VkImage {
+    return hiz_image_.Handle();
+  }
+
+  [[nodiscard]]
+  auto HiZView() const -> VkImageView {
+    return hiz_view_.Handle();
+  }
+
+  [[nodiscard]]
+  auto HiZMipView(std::uint32_t mip) const -> VkImageView {
+    return mip < hiz_mip_views_.size() ? hiz_mip_views_[mip].Handle() : VK_NULL_HANDLE;
+  }
+
+  [[nodiscard]]
+  auto HiZMipCount() const -> std::uint32_t {
+    return hiz_mip_count_;
+  }
+
  private:
   void ResetResources();
+  void ResetHiZ();
 
   VkExtent2D extent_{};
   std::array<VkFormat, 4> formats_{};
@@ -102,6 +131,11 @@ class RenderTargets final {
   vkw::ImageView hdr_view_;
   vkw::Image ao_image_;
   vkw::ImageView ao_view_;
+  vkw::Image hiz_image_;
+  vkw::ImageView hiz_view_;
+  std::vector<vkw::ImageView> hiz_mip_views_;
+  std::uint32_t hiz_mip_count_ = 0;
+  bool hiz_available_ = false;
   bool created_ = false;
 };
 

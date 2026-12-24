@@ -29,7 +29,8 @@ class GBufferPass final {
 
   void Record(VkCommandBuffer cmd, const vkw::Device &device, const RenderTargets &targets,
               const FrameResources &resources, const BindlessResources &bindless,
-              const DrawList &draw_list, const RenderScene &render_scene, std::uint32_t slot);
+              const DrawList &draw_list, const RenderScene &render_scene, std::uint32_t slot,
+              FrameResources::IndirectSet camera_set, bool depth_preloaded);
 
   [[nodiscard]]
   auto WireframeAvailable() const -> bool {
@@ -38,6 +39,7 @@ class GBufferPass final {
 
  private:
   vkw::GraphicsPipeline pipeline_;
+  vkw::GraphicsPipeline prepass_pipeline_;
   vkw::GraphicsPipeline wireframe_pipeline_;
   bool wireframe_available_ = false;
 };

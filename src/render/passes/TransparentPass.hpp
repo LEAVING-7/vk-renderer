@@ -30,7 +30,8 @@ class TransparentPass final {
               const FrameResources &resources, const BindlessResources &bindless,
               const DrawList &draw_list, const Scene &scene, const RenderScene &render_scene,
               VkImageView shadow_view, VkSampler shadow_sampler, VkImageView ao_view,
-              std::int32_t selected_node, std::uint32_t slot);
+              std::int32_t selected_node, std::uint32_t slot,
+              FrameResources::IndirectSet camera_set);
 
  private:
   vkw::GraphicsPipeline transparent_pipeline_;

@@ -1,0 +1,42 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+// Builds one mip level of the max-depth Hi-Z pyramid. Mip 0 copies the scene
+// depth buffer 1:1; later mips take the maximum of the 2x2 (plus odd-edge)
+// source block. The last dst texel absorbs any remainder when a source
+// dimension is odd, matching the vertex/index shift mapping used by the
+// occlusion compute shader.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D src_tex;
+layout(set = 0, binding = 1, r32f) uniform image2D dst_img;
+
+void main() {
+    const ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 dst_size = imageSize(dst_img);
+    if (any(greaterThanEqual(dst, dst_size))) {
+        return;
+    }
+    const ivec2 src_size = textureSize(src_tex, 0);
+    float value = 0.0;
+    if (src_size == dst_size) {
+        value = texelFetch(src_tex, dst, 0).r;
+    } else {
+        const ivec2 base = dst * 2;
+        ivec2 end = base + ivec2(2);
+        if (dst.x == dst_size.x - 1) {
+            end.x = src_size.x;
+        }
+        if (dst.y == dst_size.y - 1) {
+            end.y = src_size.y;
+        }
+        end = min(end, src_size);
+        for (int y = base.y; y < end.y; ++y) {
+            for (int x = base.x; x < end.x; ++x) {
+                value = max(value, texelFetch(src_tex, ivec2(x, y), 0).r);
+            }
+        }
+    }
+    imageStore(dst_img, dst, vec4(value, 0.0, 0.0, 1.0));
+}

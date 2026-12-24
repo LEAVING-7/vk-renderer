@@ -1,5 +1,7 @@
 #include "render/RenderTargets.hpp"
 
+#include <algorithm>
+
 #include "core/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "vkw/Commands.hpp"
@@ -29,7 +31,16 @@ auto RenderTargets::SelectFormats(const vkw::Device &device) -> std::array<VkFor
   return formats;
 }
 
+void RenderTargets::ResetHiZ() {
+  hiz_mip_views_.clear();
+  hiz_view_.Reset();
+  hiz_image_.Reset();
+  hiz_mip_count_ = 0;
+  hiz_available_ = false;
+}
+
 void RenderTargets::ResetResources() {
+  ResetHiZ();
   depth_view_.Reset();
   depth_image_.Reset();
   for (std::size_t i = 0; i < gbuffer_views_.size(); ++i) {
@@ -95,6 +106,43 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
     return false;
   }
 
+  VkFormatProperties hiz_properties{};
+  device.Inst()->vkGetPhysicalDeviceFormatProperties(device.PhysicalDevice(), VK_FORMAT_R32_SFLOAT,
+                                                     &hiz_properties);
+  const VkFormatFeatureFlags hiz_features =
+      VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+  if ((hiz_properties.optimalTilingFeatures & hiz_features) == hiz_features) {
+    const std::uint32_t mips = vkw::MipLevelCount(extent.width, extent.height);
+    hiz_image_ = allocator.CreateImage(
+        vkw::MakeImageCreateInfo2D(VK_FORMAT_R32_SFLOAT, extent,
+                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, mips));
+    if (hiz_image_) {
+      hiz_view_ = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+          hiz_image_.Handle(), VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, mips));
+    }
+    if (hiz_view_) {
+      hiz_mip_views_.resize(mips);
+      for (std::uint32_t mip = 0; mip < mips; ++mip) {
+        hiz_mip_views_[mip] = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+            hiz_image_.Handle(), VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, 1, mip));
+        if (!hiz_mip_views_[mip]) {
+          break;
+        }
+      }
+    }
+    if (hiz_image_ && hiz_view_ && hiz_mip_views_.size() == mips
+        && std::all_of(hiz_mip_views_.begin(), hiz_mip_views_.end(),
+                       [](const vkw::ImageView &view) { return static_cast<bool>(view); })) {
+      hiz_mip_count_ = mips;
+      hiz_available_ = true;
+    } else {
+      vkr::log::Warning("failed to create Hi-Z pyramid; occlusion culling disabled");
+      ResetHiZ();
+    }
+  } else {
+    vkr::log::Warning("R32_SFLOAT storage/sampling unsupported; occlusion culling disabled");
+  }
+
   std::uint64_t value = 0;
   if (uploader.Record([&device, this](VkCommandBuffer cmd) {
         vkw::CmdInitImageGeneral(device, cmd, depth_image_.Handle(), VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -103,6 +151,9 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
         }
         vkw::CmdInitImageGeneral(device, cmd, hdr_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         vkw::CmdInitImageGeneral(device, cmd, ao_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
+        if (hiz_available_) {
+          vkw::CmdInitImageGeneral(device, cmd, hiz_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
+        }
       }) != VK_SUCCESS
       || uploader.Flush(value) != VK_SUCCESS || uploader.Wait(value) != VK_SUCCESS) {
     vkr::log::Error("failed to transition deferred targets to GENERAL");

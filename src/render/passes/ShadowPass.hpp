@@ -3,7 +3,6 @@
 #include <array>
 
 #include "gpu/BindlessResources.hpp"
-#include "render/DrawList.hpp"
 #include "render/FrameResources.hpp"
 #include "render/PassLayouts.hpp"
 #include "render/RenderScene.hpp"
@@ -33,9 +32,8 @@ class ShadowPass final {
   void Shutdown();
 
   void Record(VkCommandBuffer cmd, const vkw::Device &device, const FrameResources &resources,
-              const BindlessResources &bindless, const DrawList &draw_list,
-              const RenderScene &render_scene, std::uint32_t slot,
-              const std::array<glm::mat4, kCascadeCount> &light_view_proj);
+              const BindlessResources &bindless, const RenderScene &render_scene,
+              std::uint32_t slot, const std::array<glm::mat4, kCascadeCount> &light_view_proj);
 
   [[nodiscard]]
   auto ArrayView() const -> VkImageView {

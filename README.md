@@ -4,7 +4,8 @@
 cgltf 解析 glTF/GLB，PNG（libspng）与 KTX2（libktx）作为材质纹理，GLM 处理线性代数，
 Dear ImGui 提供调试 UI。渲染管线包含紧凑 GBuffer Deferred、屏幕空间 AO、
 正式 IBL（SH9 辐照度 + GGX 预滤波 cubemap + DFG LUT）、3 级级联阴影、
-透明前向混合、ACES + sRGB tonemap，以及统一 indirect 多绘制路径。
+透明前向混合、ACES + sRGB tonemap，以及 compute 视锥剔除 + Hi-Z 遮挡剔除驱动的
+`vkCmdDrawIndexedIndirectCount` 多绘制路径。
 
 `vkr_renderer` 是通用查看器；`examples/vintage_car`、`examples/veach_ajar`、
 `examples/animated_cube` 复用同一渲染器库，并在 configure 时下载/校验所需的

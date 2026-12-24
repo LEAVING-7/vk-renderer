@@ -69,23 +69,27 @@ auto GpuProfiler::ReadPrevious(const vkw::Device &device, std::uint32_t slot, Pa
     return static_cast<float>(static_cast<double>(ticks[index + 1] - ticks[index]) * period_ns_
                               / 1e6);
   };
-  const float shadow = segment(0);
-  const float gbuffer = segment(1);
-  const float ao = segment(2);
-  const float lighting = segment(3);
-  const float transparency = segment(4);
-  const float tonemap = segment(5);
-  const float ui = segment(6);
+  const float cull = segment(0);
+  const float shadow = segment(1);
+  const float hiz = segment(2);
+  const float gbuffer = segment(3);
+  const float ao = segment(4);
+  const float lighting = segment(5);
+  const float transparency = segment(6);
+  const float tonemap = segment(7);
+  const float ui = segment(8);
   out = PassTimings{
       .valid = true,
+      .cull_ms = cull,
       .shadow_ms = shadow,
+      .hiz_ms = hiz,
       .gbuffer_ms = gbuffer,
       .ao_ms = ao,
       .lighting_ms = lighting,
       .transparency_ms = transparency,
       .tonemap_ms = tonemap,
       .ui_ms = ui,
-      .total_ms = shadow + gbuffer + ao + lighting + transparency + tonemap + ui,
+      .total_ms = cull + shadow + hiz + gbuffer + ao + lighting + transparency + tonemap + ui,
   };
   return true;
 }

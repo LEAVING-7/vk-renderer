@@ -39,7 +39,10 @@ add_library(vkr_renderer STATIC
     src/render/RenderTargets.cpp
     src/render/ShadowCascades.cpp
     src/render/passes/AoPass.cpp
+    src/render/passes/CullPass.cpp
+    src/render/passes/DepthPrepassPass.cpp
     src/render/passes/GBufferPass.cpp
+    src/render/passes/HiZPass.cpp
     src/render/passes/LightingPass.cpp
     src/render/passes/ShadowPass.cpp
     src/render/passes/TonemapPass.cpp
@@ -63,12 +66,16 @@ vkwrap_embed_spirv(vkr_renderer "${CMAKE_CURRENT_BINARY_DIR}/generated"
     shaders/passes/bake_dfg.frag
     shaders/passes/bake_irradiance.frag
     shaders/passes/bake_prefilter.frag
+    shaders/passes/cull_frustum.comp
+    shaders/passes/cull_occlusion.comp
+    shaders/passes/depth_prepass.frag
     shaders/passes/forward.frag
     shaders/passes/fullscreen.vert
     shaders/passes/gbuffer.frag
     shaders/passes/gbuffer.vert
     shaders/passes/highlight.frag
     shaders/passes/highlight.vert
+    shaders/passes/hiz_downsample.comp
     shaders/passes/lighting.frag
     shaders/passes/shadow.frag
     shaders/passes/shadow.vert

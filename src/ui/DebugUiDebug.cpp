@@ -49,8 +49,8 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     ImGui::Text("nodes: %zu  meshes: %zu  primitives: %zu", context.scene->NodeCount(),
                 model.meshes.size(), primitive_count);
     ImGui::Text("materials: %zu  textures: %zu", model.materials.size(), model.textures.size());
-    ImGui::Text("vertices: %zu  triangles: %u (draw calls: %u)", model.vertices.size(),
-                stats.triangles, stats.draw_calls);
+    ImGui::Text("vertices: %zu  triangles: %u", model.vertices.size(), stats.triangles);
+    ImGui::Text("visible draw calls: %u", stats.draw_calls);
     if (model.skipped_primitives > 0) {
       ImGui::Text("skipped primitives: %u", model.skipped_primitives);
     }
@@ -117,6 +117,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::TextUnformatted("Rendering");
   RenderSettings &settings = *context.settings;
   ImGui::Checkbox("Shadows (CSM)", &settings.shadow_enabled);
+  ImGui::Checkbox("Hi-Z occlusion cull", &settings.occlusion_culling);
   if (ImGui::Button("Capture screenshot (PPM)")) {
     settings.capture_screenshot = true;
   }

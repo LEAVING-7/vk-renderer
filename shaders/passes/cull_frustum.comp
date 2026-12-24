@@ -1,0 +1,78 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "shaders/common/bindings.glsl"
+#include "shaders/common/cull_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    CullItemBuffer items = CullItemBuffer(pc.items_address);
+    IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
+    CountBuffer counts = CountBuffer(pc.counts_address);
+
+    // Transparent commands stay in fixed sorted slots; their count is fixed.
+    if (index == 0u) {
+        counts.counts[kTransparentCategory] = pc.transparent_count;
+    }
+    if (index >= pc.item_count) {
+        return;
+    }
+
+    const CullItem item = items.items[index];
+    const bool no_bounds = (item.flags & 1u) != 0u;
+    vec3 center = item.center_radius.xyz;
+    float radius = item.center_radius.w;
+
+    bool camera_visible = true;
+    if (!no_bounds) {
+        vec4 camera_planes[6];
+        ExtractFrustumPlanes(camera.view_proj, camera_planes);
+        camera_visible = SphereIntersectsFrustum(center, radius, camera_planes);
+    }
+
+    IndirectCommand command = MakeCommand(item, index);
+    if (item.category == kTransparentCategory) {
+        if (item.local_index < pc.capacity) {
+            command.instance_count = camera_visible ? 1u : 0u;
+            args.commands[kTransparentCategory * pc.capacity + item.local_index] = command;
+        }
+        if (camera_visible) {
+            atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
+            atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+        }
+    } else if (camera_visible) {
+        const uint slot = atomicAdd(counts.counts[item.category], 1u);
+        if (slot < pc.capacity) {
+            args.commands[item.category * pc.capacity + slot] = command;
+        }
+        atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
+        atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+    }
+
+    if (pc.shadow_enabled != 0u && item.category != kTransparentCategory) {
+        bool shadow_visible = !no_bounds;
+        if (!no_bounds) {
+            for (int cascade = 0; cascade < 3; ++cascade) {
+                vec4 shadow_planes[6];
+                ExtractFrustumPlanes(lighting.light_view_proj[cascade], shadow_planes);
+                if (SphereIntersectsFrustum(center, radius, shadow_planes)) {
+                    shadow_visible = true;
+                    break;
+                }
+            }
+        }
+        if (shadow_visible) {
+            const uint slot = atomicAdd(counts.counts[kShadowCategory], 1u);
+            if (slot < pc.capacity) {
+                args.commands[kShadowCategory * pc.capacity + slot] = command;
+            }
+            atomicAdd(counts.counts[kShadowDrawCountIndex], 1u);
+        }
+    }
+}

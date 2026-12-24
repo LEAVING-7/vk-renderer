@@ -8,3 +8,4 @@ layout(set = 1, binding = 4) uniform texture2D depth_texture;
 layout(set = 1, binding = 5) uniform sampler2DArrayShadow shadow_map;
 layout(set = 1, binding = 6) uniform texture2D hdr_target;
 layout(set = 1, binding = 7) uniform texture2D ao_texture;
+layout(set = 1, binding = 8) uniform sampler2D hi_z_texture;

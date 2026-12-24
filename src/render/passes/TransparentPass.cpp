@@ -75,7 +75,8 @@ void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                              const BindlessResources &bindless, const DrawList &draw_list,
                              const Scene &scene, const RenderScene &render_scene,
                              VkImageView shadow_view, VkSampler shadow_sampler, VkImageView ao_view,
-                             std::int32_t selected_node, std::uint32_t slot) {
+                             std::int32_t selected_node, std::uint32_t slot,
+                             FrameResources::IndirectSet camera_set) {
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
       vkw::MakeColorAttachment(targets.HdrView(), vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F),
                                VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
@@ -90,8 +91,8 @@ void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdBindVertexBuffer(device, cmd, 0, render_scene.VertexBuffer().Handle(), 0);
     vkw::CmdBindIndexBuffer(device, cmd, render_scene.IndexBuffer().Handle(), 0,
                             render_scene.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
-    const std::uint32_t transparent_count = draw_list.VisibleCount(DrawCategory::kTransparent);
-    if (transparent_count > 0) {
+    const std::uint32_t transparent_items = draw_list.CategoryCount(DrawCategory::kTransparent);
+    if (transparent_items > 0) {
       const VkDescriptorImageInfo shadow_info{
           .sampler = shadow_sampler,
           .imageView = shadow_view,
@@ -126,8 +127,11 @@ void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                               std::span(writes.data(), writes.size()));
       const std::uint32_t transparent_index =
           static_cast<std::uint32_t>(DrawCategory::kTransparent);
-      device->vkCmdDrawIndexedIndirect(cmd, resources.ArgBuffer(slot, transparent_index).Handle(),
-                                       0, transparent_count, sizeof(VkDrawIndexedIndirectCommand));
+      device->vkCmdDrawIndexedIndirectCount(
+          cmd, resources.ArgBuffer(slot, camera_set).Handle(),
+          resources.ArgOffset(transparent_index), resources.CountBuffer(slot, camera_set).Handle(),
+          resources.CountOffset(transparent_index), resources.Capacity(),
+          sizeof(VkDrawIndexedIndirectCommand));
     }
 
     // Selection highlight: orange wireframe over the selected subtree.

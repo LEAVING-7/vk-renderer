@@ -13,7 +13,7 @@ namespace vkr {
 // slot's previous submission.
 class GpuProfiler final {
  public:
-  static constexpr std::uint32_t kTimestampCount = 8;  // 7 pass segments
+  static constexpr std::uint32_t kTimestampCount = 10;  // 9 pass segments
   static constexpr std::uint32_t kMaxSlots = 2;
 
   GpuProfiler() = default;

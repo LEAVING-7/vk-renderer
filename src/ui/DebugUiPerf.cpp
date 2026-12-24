@@ -21,7 +21,9 @@ void DebugUi::BuildPerfWindow(const UiContext &context) {
     ImGui::SameLine(150.0F);
     ImGui::ProgressBar(ms / 16.667F, ImVec2(120.0F, 0.0F), "");
   };
+  row("Cull", timings->cull_ms);
   row("Shadow", timings->shadow_ms);
+  row("Hi-Z", timings->hiz_ms);
   row("GBuffer", timings->gbuffer_ms);
   row("AO", timings->ao_ms);
   row("Lighting", timings->lighting_ms);

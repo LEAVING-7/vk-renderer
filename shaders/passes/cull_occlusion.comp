@@ -1,0 +1,136 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "shaders/common/bindings.glsl"
+#include "shaders/common/pass_bindings.glsl"
+#include "shaders/common/cull_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Conservative hierarchical-Z occlusion test. The Hi-Z pyramid stores the
+// *maximum* (farthest) depth per 2x2 tile, with empty pixels at 1.0. A world
+// AABB is occluded only when its nearest possible depth is greater than the
+// maximum depth of every Hi-Z tile covering its projected screen rectangle,
+// which guarantees every covered pixel already has closer opaque geometry.
+bool IsBoundsOccluded(CullItem item) {
+    if ((item.flags & 1u) != 0u) {
+        return false;
+    }
+    const vec3 world_min = item.bounds_min.xyz;
+    const vec3 world_max = item.bounds_max.xyz;
+
+    // Project the 8 corners of the tight world-space AABB; if any corner is
+    // behind the camera, or lies before the near plane, conservatively skip
+    // culling. The nearest depth of the box is its closest view-space corner,
+    // which corresponds to the smallest positive clip.w for this perspective.
+    vec2 ndc_min = vec2(1e30);
+    vec2 ndc_max = vec2(-1e30);
+    float min_w = 1e30;
+    for (int corner_index = 0; corner_index < 8; ++corner_index) {
+        const vec3 corner = vec3((corner_index & 1) != 0 ? world_max.x : world_min.x,
+                                 (corner_index & 2) != 0 ? world_max.y : world_min.y,
+                                 (corner_index & 4) != 0 ? world_max.z : world_min.z);
+        const vec4 clip = camera.view_proj * vec4(corner, 1.0);
+        if (clip.w <= 1e-4) {
+            return false;
+        }
+        const vec2 ndc = clip.xy / clip.w;
+        ndc_min = min(ndc_min, ndc);
+        ndc_max = max(ndc_max, ndc);
+        min_w = min(min_w, clip.w);
+    }
+
+    const float near_plane = camera.proj_params.x;
+    const float far_plane = camera.proj_params.y;
+    const float z_near_view = -min_w;
+    if (z_near_view >= -near_plane) {
+        return false;  // nearest corner touches or crosses the near plane
+    }
+
+    // Project the bounding box's nearest possible depth. RH ZO perspective
+    // depth maps view z to (a*z + b) / (-z).
+    const float denom = near_plane - far_plane;
+    const float a = far_plane / denom;
+    const float b = far_plane * near_plane / denom;
+    const float min_depth = clamp((a * z_near_view + b) / (-z_near_view), 0.0, 1.0);
+
+    const vec2 extent = frame.viewport_size.xy;
+    vec2 pmin = clamp((ndc_min * 0.5 + 0.5) * extent, vec2(0.0), extent);
+    vec2 pmax = clamp((ndc_max * 0.5 + 0.5) * extent, vec2(0.0), extent);
+    if (pmax.x <= pmin.x || pmax.y <= pmin.y) {
+        return false;
+    }
+    const ivec2 full_size = textureSize(hi_z_texture, 0);
+    const ivec2 max_pixel = max(full_size - ivec2(1), ivec2(0));
+    const ivec2 px0 = clamp(ivec2(floor(pmin)), ivec2(0), max_pixel);
+    const ivec2 px1 = clamp(ivec2(ceil(pmax)) - ivec2(1), ivec2(0), max_pixel);
+    if (px1.x < px0.x || px1.y < px0.y) {
+        return false;
+    }
+
+    const int max_dim = max(px1.x - px0.x + 1, px1.y - px0.y + 1);
+    int mip = 0;
+    while ((1 << mip) < max_dim && mip + 1 < int(pc.hiz_mips)) {
+        ++mip;
+    }
+    const ivec2 mip_size = max(ivec2(full_size.x >> mip, full_size.y >> mip), ivec2(1));
+    const ivec2 tile_min = min(ivec2(px0.x >> mip, px0.y >> mip), mip_size - ivec2(1));
+    const ivec2 tile_max = min(ivec2(px1.x >> mip, px1.y >> mip), mip_size - ivec2(1));
+
+    float max_depth = 0.0;
+    for (int y = tile_min.y; y <= tile_max.y; ++y) {
+        for (int x = tile_min.x; x <= tile_max.x; ++x) {
+            max_depth = max(max_depth, texelFetch(hi_z_texture, ivec2(x, y), mip).r);
+        }
+    }
+    return min_depth > max_depth + 1e-4;
+}
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    CullItemBuffer items = CullItemBuffer(pc.items_address);
+    IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
+    CountBuffer counts = CountBuffer(pc.counts_address);
+
+    if (index == 0u) {
+        counts.counts[kTransparentCategory] = pc.transparent_count;
+    }
+    if (index >= pc.item_count) {
+        return;
+    }
+
+    const CullItem item = items.items[index];
+    const bool no_bounds = (item.flags & 1u) != 0u;
+    const vec3 center = item.center_radius.xyz;
+    const float radius = item.center_radius.w;
+    bool frustum_visible = true;
+    if (!no_bounds) {
+        vec4 camera_planes[6];
+        ExtractFrustumPlanes(camera.view_proj, camera_planes);
+        frustum_visible = SphereIntersectsFrustum(center, radius, camera_planes);
+    }
+    const bool visible = frustum_visible && !IsBoundsOccluded(item);
+
+    IndirectCommand command = MakeCommand(item, index);
+    if (item.category == kTransparentCategory) {
+        if (item.local_index < pc.capacity) {
+            command.instance_count = visible ? 1u : 0u;
+            args.commands[kTransparentCategory * pc.capacity + item.local_index] = command;
+        }
+        if (visible) {
+            atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
+            atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+        }
+    } else if (visible) {
+        const uint slot = atomicAdd(counts.counts[item.category], 1u);
+        if (slot < pc.capacity) {
+            args.commands[item.category * pc.capacity + slot] = command;
+        }
+        atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
+        atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+    }
+}

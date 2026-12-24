@@ -127,13 +127,11 @@ void ShadowPass::Shutdown() {
 
 void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                         const FrameResources &resources, const BindlessResources &bindless,
-                        const DrawList &draw_list, const RenderScene &render_scene,
-                        std::uint32_t slot,
+                        const RenderScene &render_scene, std::uint32_t slot,
                         const std::array<glm::mat4, kCascadeCount> &light_view_proj) {
   if (!render_scene.Ready() || !pipeline_) {
     return;
   }
-  const std::uint32_t shadow_count = draw_list.ShadowVisibleCount();
   const VkExtent2D extent{kShadowMapSize, kShadowMapSize};
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 0,
                             resources.FrameSet(slot));
@@ -151,14 +149,14 @@ void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdSetViewportScissor(device, cmd, extent);
     vkw::CmdPushConstants(device, cmd, pipeline_.Layout(), VK_SHADER_STAGE_VERTEX_BIT,
                           light_view_proj[cascade]);
-    if (shadow_count > 0) {
-      device->vkCmdDrawIndexedIndirect(
-          cmd, resources.ArgBuffer(slot, FrameResources::kShadowArgIndex).Handle(), 0, shadow_count,
-          sizeof(VkDrawIndexedIndirectCommand));
-    }
+    device->vkCmdDrawIndexedIndirectCount(
+        cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
+        resources.ArgOffset(FrameResources::kShadowArgIndex),
+        resources.CountBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
+        resources.CountOffset(FrameResources::kShadowArgIndex), resources.Capacity(),
+        sizeof(VkDrawIndexedIndirectCommand));
     vkw::CmdEndRendering(device, cmd);
   }
-  (void)draw_list;
 }
 
 }  // namespace vkr

@@ -8,7 +8,7 @@
 基于 `vkwrap`（Vulkan 1.4 薄封装）的 glTF 渲染器：SDL3 窗口 + swapchain +
 深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、Dear
 ImGui 调试 UI。渲染管线为 Deferred + Forward 透明 + 正式 IBL + 级联阴影 +
-屏幕空间 AO + ACES/sRGB tonemap。
+屏幕空间 AO + ACES/sRGB tonemap，并带 compute 视锥剔除与 Hi-Z 遮挡剔除。
 
 - 静态库 `vkr_renderer` 按层拆分：
   - `platform/`：`Window`（SDL 窗口与像素尺寸）、`FileMapping`、`Screenshot`。
@@ -20,8 +20,8 @@ ImGui 调试 UI。渲染管线为 Deferred + Forward 透明 + 正式 IBL + 级�
     `EnvironmentBaker`（程序化环境与 SH9 系数，纯 CPU，不含 Vulkan 对象）。
   - `scene/`：`Scene`（SoA 运行时实例/世界矩阵脏缓存）、`Transform`、`Light`、
     `CameraController`、`AnimationPlayer`。
-  - `render/`：`Renderer`、`RenderScene`（场景 GPU 资源）、`RenderTargets`、
-    `FrameResources`、`DrawList`、`PassLayouts`、`ShadowCascades`、`Capture`，
+  - `render/`：`Renderer`、`RenderScene`（场景 GPU 资源）、`RenderTargets`（含 Hi-Z
+    mip 链）、`FrameResources`、`DrawList`、`PassLayouts`、`ShadowCascades`、`Capture`，
     以及 `passes/` 下的普通类 pass（无虚基类）。
   - `ui/`：`DebugUi*`。
   - `app/`：`Application`（组合根，持有窗口/上下文/模型/场景/相机/动画/UI）、
@@ -117,8 +117,10 @@ cmake --build build/win-clang-release
 - `--screenshot-dir <dir>`：截图输出目录，默认当前工作目录，不存在时自动创建。
 - `--screenshot-format <format>`：截图层色彩格式设置，默认使用 swapchain 色彩空间。
 
-旧的 `--draw-mode instanced` 与 `Draw: instanced` 已删除：绘制路径统一为 indirect
-multi-draw（`vkCmdDrawIndexedIndirect`，instance data 通过 FrameData 中的 BDA 地址读取）。
+旧的 `--draw-mode instanced` 与 `Draw: instanced` 已删除：绘制路径统一为 GPU culling
+驱动的 indirect multi-draw（`vkCmdDrawIndexedIndirectCount`，instance/cull metadata
+通过 BDA 读取）。`RenderSettings::occlusion_culling`（调试窗口 “Hi-Z occlusion cull”）
+默认开启，线框模式或设备不支持 `R32_SFLOAT` storage image 时自动退回仅视锥剔除路径。
 
 ## 目录结构
 
@@ -135,12 +137,12 @@ src/
   asset/               ModelData.hpp、GltfLoader.*、TextureLoader.*、EnvironmentBaker.*（CPU 环境与 SH9）
   scene/               Scene.*（SoA 实例/世界矩阵脏缓存）、Transform.hpp、Light.hpp、AnimationPlayer.*、CameraController.*
   render/              Renderer.*、RenderScene.*、RenderTargets.*、FrameResources.*、DrawList.*、PassLayouts.*、ShadowCascades.*、Capture.*、ShaderLayout.hpp
-    passes/            ShadowPass、GBufferPass、AoPass、LightingPass、TransparentPass、TonemapPass、UiPass
+    passes/            CullPass、ShadowPass、DepthPrepassPass、HiZPass、GBufferPass、AoPass、LightingPass、TransparentPass、TonemapPass、UiPass
   ui/                  DebugUi 上下文/后端 + 按窗口拆分的 DebugUi{Scene,Inspector,Animation,Debug,Perf}.cpp
   core/                AppState.hpp、Log.hpp、MathUtil.hpp、GpuCommon.hpp
 shaders/
-  common/              bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、shadow.glsl、cubemap.glsl
-  passes/              shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
+  common/              bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
+  passes/              cull_frustum.comp/cull_occlusion.comp/hiz_downsample.comp、depth_prepass.frag、shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
 examples/vintage_car/ 调用 vkr_renderer 渲染 vintage-car 的示例 exe（默认 extended 变体）
 examples/veach_ajar/  渲染 veach-ajar（玻璃/发光材质 + PNG 纹理）的示例
 examples/animated_cube/ 仓库内自制动画立方体（TRS 通道动画）
@@ -161,23 +163,35 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   才会 `vkDeviceWaitIdle`。拖放换模先解析/上传新场景，成功后才切换 `Renderer::SetScene`，
   失败保留旧场景且不退出应用。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
-  （depth/GBuffer/HDR/shadow/AO）；各 pass 之间的 barrier 统一在 `Renderer::Record`
-  系列函数里书写：Shadow→采样、GBuffer→AO/Lighting、Lighting→Transparent（含 HDR
-  COLOR_ATTACHMENT_READ 与 depth 读写）、Transparent→Tonemap、Tonemap→UI、UI→capture
-  transfer、capture→present。swapchain 和 HDR 输出均已通过 synchronization validation。
+  （depth/GBuffer/HDR/shadow/AO/Hi-Z）；各 pass 之间的 barrier 统一在 `Renderer::Record`
+  系列函数里书写：Cull→Shadow/Prepass（cull args/count buffer 的 compute write →
+  `DRAW_INDIRECT` indirect read）、Shadow→采样、DepthPrepass→Hi-Z compute/GBuffer depth
+  read、Hi-Z→OcclusionCull、OcclusionCull→GBuffer/Transparent、GBuffer→AO/Lighting、
+  Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
+  Transparent→Tonemap、Tonemap→UI、UI→capture transfer、capture→present。
+  `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
+  barrier。swapchain、HDR 与 cull/Hi-Z 路径均已通过 synchronization validation。
 - **绑定模型**：三个 descriptor set：
   - Set 0 Frame（每槽位 3 个 UBO：Camera/Frame/Lighting，256 字节对齐子区段）；
   - Set 1 Pass（**push descriptors**，所有 pass 共用布局：binding 0-4 GBuffer RT0-3 +
-    depth，5 级联阴影 `sampler2DArrayShadow`，6 HDR 采样，7 AO）；
+    depth，5 级联阴影 `sampler2DArrayShadow`，6 HDR 采样，7 AO，8 为 occlusion cull
+    使用的 Hi-Z 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
+    两个 set layout，compute push constant range 64 字节，不绑定 set 2）。
   - Set 2 Bindless（sampled 2D images[1024]、storage images[64]、storage buffers[64]、
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
   - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
     buffer device address 写入 `FrameData.material_table`；instance data 同样通过 BDA
-    （`FrameData.instance_table`）按 `gl_InstanceIndex` 索引，不再有 set 3 或顶点实例属性。
+    （`FrameData.instance_table`）按 `gl_InstanceIndex` 索引。每槽位的 `CullItem`
+    元数据（包围球 + 紧致世界 AABB）、两套 cull/occlusion 间接参数与 count buffer、
+    stats 读回 buffer 也都由 `FrameResources` 按 scene 容量延迟回收重建；count/args
+    通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
   - `BindlessResources::Clear` 不再用于换模；槽位通过延迟 `Shutdown` 逐个注销。
-- **渲染顺序**：`Shadow (3 级联) → GBuffer → AO → Lighting → Transparent + Highlight →
-  Tonemap → UI → Capture → Present`。
+- **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联) → DepthPrepass → Hi-Z →
+  OcclusionCull (compute) → GBuffer → AO → Lighting → Transparent + Highlight →
+  Tonemap → UI → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时跳过
+  DepthPrepass/Hi-Z/OcclusionCull，GBuffer 直接清写深度；transparent 始终使用同一
+  cull 集的 indirect count 绘制。
   - GBuffer 采用紧凑 20 B/px 布局，并在创建前查询格式支持（不支持时回退 16F）：
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
     （八面体法线 xy + roughness + flags）、RT2 `R8G8B8A8_UNORM`（metallic、clearcoat、
@@ -186,8 +200,24 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
     mirrored 批次（mirrored 为负行列式节点，周期性地按状态分批 multi-draw），wireframe
     为独立 polygon-line pipeline。glTF CCW 前向面在 Y 翻转投影下按
     `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
-  - 透明物体按视空间深度从远到近绘制（`DrawList` 排序后写入 independent 命令，
-    `firstInstance` 保留全局项下标），透明/高亮在 HDR 上混合并按 GBuffer 深度测试（不写深度）。
+  - GPU 剔除（`CullPass`）：`DrawList` 不再做 CPU 视锥剔除，只上传每组 draw 的
+    `CullItem`（世界包围球 + 紧致世界 AABB）。frustum compute 对相机与 3 个阴影级联
+    做包围球测试，用原子计数器把 indirect 命令紧凑写入按 category/阴影分区的共享
+    args buffer；transparent 分类保留 CPU 远近排序位置，以固定 count + 每条命令
+    `instanceCount=0/1` 保序剔除。所有几何/阴影/透明绘制改为
+    `vkCmdDrawIndexedIndirectCount`，不再由 CPU 上传逐条命令。
+  - Hi-Z 遮挡剔除：先运行 `DepthPrepassPass`（复用 `gbuffer.vert` 保证 clip 深度与
+    GBuffer 完全一致，`depth_prepass.frag` 复现 alpha-mask discard），再由 `HiZPass`
+    用 compute 生成 R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2
+    及奇数边沿最大值，空像素 depth=1.0）。`cull_occlusion.comp` 把世界 AABB 投影为
+    屏幕矩形与最近深度，仅当最近深度大于覆盖该矩形的所有 Hi-Z tile 最大深度（加
+    bias）时才保守剔除；透明物体也参与该测试。结果写入第二套 args/count buffer，
+    GBuffer 使用预填 depth（load + LEQUAL、不写深度）只着色未遮挡物体。最终可见
+    draw/triangle 计数从 GPU count buffer 拷贝到 host-visible stats buffer，供 UI
+    在下一帧显示。
+  - 透明物体按视空间深度从远到近绘制（`DrawList` 排序后 GPU 剔除阶段保留顺序写入
+    independent 命令，`firstInstance` 保留全局项下标），透明/高亮在 HDR 上混合并按
+    GBuffer 深度测试（不写深度）。
   - 阴影为 3 层级联方向光（`ShadowCascades` 按相机视锥/拟合包围盒分割并做 texel snapping，
     3 层 2048² D32 数组纹理，3×3 PCF）；阴影环境状态在 `LightingData`。
   - AO 为屏幕空间半球采样（深度 + GBuffer 法线，R8_UNORM 目标；近似 GTAO 的可关闭
@@ -203,7 +233,8 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   `Scene` 是运行时实例（SoA 节点、TRS、可见性、世界矩阵脏缓存，`UpdateWorldMatrices`
   只重算脏子树；支持 `AppendInstance` 放置同一模型多份）；`RenderScene` 是 GPU 场景
   （合并顶点/索引缓冲、纹理 bindless 注册、全局材质表区间），上传由 Application 完成，
-  Renderer 只引用；`DrawList` 每帧从 `Scene` + `RenderScene` 生成绘制项和间接参数。
+  Renderer 只引用；`DrawList` 每帧从 `Scene` + `RenderScene` 生成绘制项、分类/透明
+  排序并上传实例与剔除元数据，实际可见性由 GPU compute 决定。
   动画播放采样写入 `Scene` 本地 TRS 并标记脏节点；Inspector 编辑同样只改内存并标脏。
 - **场景导入**：`asset/GltfLoader` 用 cgltf + `MappedFile`（Win32/POSIX mmap）读取
   glTF/GLB/外部 buffer，`MappingPool` 维持映射存活；图像 `Image::encoded` 是映射视图；
@@ -216,7 +247,9 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   通过映射内存直接写入并 flush；dummy/纹理在 `RenderScene` 注销时延迟回收。
 - **UI 与交互**：`InputRouter` 把 SDL 事件转成相机/UI 动作（F1 切换 UI、C 切换轨道/FPS、
   WASD+QE、鼠标轨道/平移/注视/滚轮）；UI 窗口只改 `Scene`/设置结构体。`DebugUi::Init`
-  后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。
+  后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
+  提供 “Hi-Z occlusion cull” 开关；Perf 窗口新增 Cull 与 Hi-Z 计时，Debug 窗口显示
+  GPU 统计的可见 draw calls/triangles。
 - **多显示器 DPI**：`Window` 以 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 创建；`DebugUi` 用
   `SDL_GetWindowDisplayScale` 与 `FontScaleDpi` 按帧同步，不调用 Win32 专有 DPI API。
 - **跨平台约束**：渲染代码只依赖 SDL3 + volk + 标准 C++，不调用 Win32 API；路径同时接受
@@ -231,8 +264,6 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
 
 以下按设计文档第 6/7/8/9 节的后续路线记录，当前均未实现或仅为近似实现：
 
-- [ ] **GPU culling**：CPU 包围球剔除改为 compute 剔除，并用 `vkCmdDrawIndexedIndirectCount`
-  写入绘制参数；之后再做 Hi-Z 遮挡剔除。
 - [ ] **点光源 / 聚光灯**：在 `LightingData`/场景层支持多光源，随后做 clustered lighting；
   当前只有方向光。
 - [ ] **TAA / Bloom / 独立 Exposure**：按目标帧结构接入 TAA、Bloom 与独立曝光 pass；

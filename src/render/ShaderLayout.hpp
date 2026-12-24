@@ -88,6 +88,35 @@ static_assert(sizeof(InstanceData) == 128);
 static_assert(offsetof(InstanceData, normal_col0) == 64);
 static_assert(offsetof(InstanceData, material_index) == 112);
 
+// Per-draw GPU culling metadata (one entry per DrawList item, same order as
+// InstanceData). Address is passed to the culling compute shaders through
+// push constants; the sphere drives frustum tests and the tight world AABB
+// projects to conservative Hi-Z screen/depth bounds.
+struct CullItem {
+  glm::vec4 center_radius{};  // world-space bounding sphere center xyz + radius
+  glm::vec4 bounds_min{};     // world-space AABB minimum xyz (w unused)
+  glm::vec4 bounds_max{};     // world-space AABB maximum xyz (w unused)
+  std::uint32_t index_count = 0;
+  std::uint32_t first_index = 0;
+  std::uint32_t category = 0;     // DrawCategory
+  std::uint32_t local_index = 0;  // position inside category (ordered transparent list)
+  std::uint32_t flags = 0;        // bit0: no bounds (always keep)
+  std::uint32_t pad0 = 0;
+  std::uint32_t pad1 = 0;
+  std::uint32_t pad2 = 0;
+};
+
+static_assert(sizeof(CullItem) == 80);
+static_assert(offsetof(CullItem, bounds_min) == 16);
+static_assert(offsetof(CullItem, bounds_max) == 32);
+static_assert(offsetof(CullItem, index_count) == 48);
+static_assert(offsetof(CullItem, first_index) == 52);
+static_assert(offsetof(CullItem, category) == 56);
+static_assert(offsetof(CullItem, local_index) == 60);
+static_assert(offsetof(CullItem, flags) == 64);
+
+inline constexpr std::uint32_t kCullFlagNoBounds = 1U;
+
 inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index) -> InstanceData {
   const glm::mat4 normal = NormalMatrix(world);
   return InstanceData{
