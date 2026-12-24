@@ -11,16 +11,28 @@
 
 namespace vkr {
 
-// CPU-side decoded texture, ready for a staging upload. `levels` holds one
-// tightly packed byte blob per mip level (mip 0 first); for block-compressed
-// formats the blobs are raw compressed blocks in KTX2 level order.
+// CPU-side decoded texture, ready for an upload. `levels` are views of each
+// mip level (mip 0 first); for block-compressed formats the views are raw
+// compressed blocks in KTX2 level order. They reference either `owned_pixels`
+// (PNG decode / procedural data) or `storage` (the live libktx texture), so no
+// extra copy into per-level vectors is needed.
 struct TextureData {
   VkFormat format = VK_FORMAT_UNDEFINED;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   bool srgb = false;
   bool compressed = false;
-  std::vector<std::vector<std::byte>> levels;
+  std::vector<std::span<const std::byte>> levels;
+  // Backing storage for single-level decoded/generated images.
+  std::vector<std::byte> owned_pixels;
+  // Opaque owner for externally backed level views (KTX2 texture object).
+  std::shared_ptr<void> storage;
+
+  TextureData() = default;
+  TextureData(const TextureData &) = delete;
+  auto operator=(const TextureData &) -> TextureData & = delete;
+  TextureData(TextureData &&) noexcept = default;
+  auto operator=(TextureData &&) noexcept -> TextureData & = default;
 
   [[nodiscard]]
   auto MipLevels() const -> std::uint32_t {

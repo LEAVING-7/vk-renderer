@@ -8,14 +8,12 @@
 #include <vector>
 
 #include "animation/AnimationPlayer.hpp"
+#include "app/Options.hpp"
 #include "camera/CameraController.hpp"
 #include "core/GpuCommon.hpp"
-#include "platform/Screenshot.hpp"
-#include "render/BindlessResources.hpp"
 #include "render/PipelineSet.hpp"
 #include "render/ShaderLayout.hpp"
-#include "scene/GltfLoader.hpp"
-#include "scene/SceneGpu.hpp"
+#include "scene/SceneAssets.hpp"
 #include "ui/DebugUi.hpp"
 #include "vkw/Allocator.hpp"
 #include "vkw/Commands.hpp"
@@ -28,10 +26,11 @@
 
 #include <glm/glm.hpp>
 
-struct SDL_Window;
 union SDL_Event;
 
 namespace vkr {
+
+class RenderContext;
 
 // Vulkan glTF renderer application: SDL window + swapchain, deferred scene
 // shading (opaque geometry writes a GBuffer, a fullscreen lighting pass
@@ -44,8 +43,9 @@ namespace vkr {
 // registry and scene-GPU state live in their own components
 // (CameraController, AnimationPlayer, PipelineSet, BindlessResources,
 // SceneGpu). The SDL_MAIN_USE_CALLBACKS entry point lives in SdlMain.cpp and
-// forwards to this class; examples link the same library and preset a
-// default model path through the constructor.
+// forwards to Application; command-line parsing is handled by Options before
+// construction. Renderer only renders a SceneAssets prepared/uploaded outside:
+// it never parses model files or uploads textures/materials itself.
 class Renderer final {
  public:
   enum class Result {
@@ -54,16 +54,17 @@ class Renderer final {
     kFailure,
   };
 
-  // `default_model_path` is used when no --model argument is given (examples
-  // preset the vintage-car scene through it).
-  explicit Renderer(std::string default_model_path = {});
+  Renderer(Options options, RenderContext &context);
   Renderer(const Renderer &) = delete;
   auto operator=(const Renderer &) -> Renderer & = delete;
   ~Renderer();
 
-  auto Init(int argc, char **argv) -> Result;
+  auto Init(SceneAssets &scene) -> Result;
   auto Iterate() -> Result;
   auto HandleEvent(const SDL_Event &event) -> Result;
+  // Switches to an externally uploaded scene while rendering continues; the
+  // old scene assets must stay alive until the application replaces them.
+  auto SetScene(SceneAssets &scene) -> bool;
   void Shutdown(bool success);
 
   [[nodiscard]]
@@ -72,7 +73,6 @@ class Renderer final {
   }
 
  private:
-  void ParseArgs(int argc, char **argv);
   auto EnsureFrameResources(std::uint32_t count) -> bool;
   auto CreateGraphicsResources(VkExtent2D extent) -> bool;
   auto RecreateSwapchain(VkExtent2D extent) -> bool;
@@ -85,12 +85,6 @@ class Renderer final {
   // after pool recreation and after target recreation on resize).
   void UpdatePassSet();
   auto CreatePassSet() -> bool;
-  // Registers the procedural-environment texture in the bindless set and
-  // records its indices for FrameData delivery.
-  auto RegisterEnvironment() -> bool;
-  // Replaces the loaded scene at runtime (drag-and-drop): the new model is
-  // parsed first, so a failure keeps the current scene intact.
-  auto LoadModel(const std::string &path) -> bool;
 
   // Binds sets 0-3 for `slot` (frame / pass / bindless / materials). Sets
   // without a live allocation are skipped.
@@ -174,29 +168,27 @@ class Renderer final {
   float timestamp_period_ns_ = 0.0F;
   PassTimings pass_timings_{};
 
-  std::string default_model_path_;
-  std::string model_path_;
-  std::unique_ptr<GltfScene> scene_;
+  Options options_;
+  RenderContext &context_;
+  vkw::Device &device_;
+  vkw::Allocator &allocator_;
+  vkw::Uploader &uploader_;
+  // Externally owned scene/render data; Renderer only references it.
+  SceneAssets *scene_assets_ = nullptr;
+  GltfScene *scene_ = nullptr;
+  SceneGpu *scene_gpu_ = nullptr;
 
-  SDL_Window *window_ = nullptr;
-  vkw::Instance instance_;
-  vkw::Device device_;
-  VkSurfaceKHR surface_ = VK_NULL_HANDLE;
   vkw::Swapchain swapchain_;
   vkw::FrameSync frame_sync_;
   std::vector<vkw::CommandPool> pools_;
   std::vector<VkCommandBuffer> command_buffers_;
 
-  vkw::Allocator allocator_;
-  vkw::Uploader uploader_;
-  // Descriptor set 0 (frame), set 1 (pass) and set 3 (materials) layouts;
-  // set 2 (bindless) is owned by bindless_ below.
+  // Descriptor set 0 (frame) and set 1 (pass) layouts; set 2 (bindless) and
+  // set 3 (material) belong to RenderContext / SceneGpu respectively.
   vkw::DescriptorSetLayout frame_layout_;
   vkw::DescriptorSetLayout pass_layout_;
-  vkw::DescriptorSetLayout material_layout_;
   vkw::DescriptorPool descriptor_pool_;
   PipelineSet pipelines_;
-  BindlessResources bindless_;
 
   // Deferred targets at swapchain extent: GBuffer attachments + HDR.
   vkw::Image depth_image_;
@@ -211,8 +203,6 @@ class Renderer final {
   vkw::ImageView shadow_view_;
   vkw::Sampler shadow_sampler_;
   vkw::DescriptorSet pass_set_;
-  // Procedural environment texture, registered in the bindless set.
-  GpuTexture env_texture_;
   // Per-slot frame uniform buffers (set 0) and their descriptor sets.
   std::vector<vkw::Buffer> frame_ubos_;
   std::vector<vkw::DescriptorSet> frame_sets_;
@@ -238,15 +228,11 @@ class Renderer final {
   std::vector<vkw::Buffer> instance_buffers_;
   std::vector<std::array<vkw::Buffer, kArgBufferCount>> arg_buffers_;
 
-  // GPU-side scene resources (buffers, textures, material SSBO).
-  SceneGpu scene_gpu_;
-
   // Debug UI component (owns the ImGui context and all widget state) plus
   // the plain state structs it edits through UiContext.
   DebugUi ui_;
   CameraController camera_;
   AnimationPlayer animation_;
-  float anim_start_time_ = -1.0F;
   std::uint32_t capture_sequence_ = 0;
   double elapsed_seconds_ = 0.0;
   LightingState lighting_;
@@ -257,10 +243,7 @@ class Renderer final {
   bool mouse_panning_ = false;
 
   std::uint64_t last_ticks_ns_ = 0;
-  bool start_fps_ = false;
 
-  ScreenshotConfig screenshot_;
-  int max_frames_ = 0;
   std::uint64_t frames_presented_ = 0;
   double frame_ms_ema_ = 0.0;
   float last_frame_ms_ = 0.0F;

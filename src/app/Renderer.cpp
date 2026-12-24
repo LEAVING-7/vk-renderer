@@ -11,16 +11,15 @@
 #include <optional>
 #include <utility>
 
+#include "app/RenderContext.hpp"
 #include "core/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "core/MathUtil.hpp"
 #include "render/ShaderLayout.hpp"
-#include "scene/TextureLoader.hpp"
 #include "vkw/Common.hpp"
 #include "vkw/DebugUtils.hpp"
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <imgui_impl_vulkan.h>
 #include <volk.h>
 
@@ -30,47 +29,14 @@
 
 namespace vkr {
 
-Renderer::Renderer(std::string default_model_path)
-    : default_model_path_(std::move(default_model_path)) {}
+Renderer::Renderer(Options options, RenderContext &context)
+    : options_(std::move(options)),
+      context_(context),
+      device_(context.Device()),
+      allocator_(context.Allocator()),
+      uploader_(context.Uploader()) {}
 
 Renderer::~Renderer() { Shutdown(false); }
-
-void Renderer::ParseArgs(int argc, char **argv) {
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-      max_frames_ = std::atoi(argv[++i]);
-    } else if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
-      model_path_ = argv[++i];
-    } else if (std::strcmp(argv[i], "--no-ui") == 0) {
-      ui_.SetVisible(false);
-    } else if (std::strcmp(argv[i], "--fps") == 0) {
-      start_fps_ = true;
-    } else if (std::strcmp(argv[i], "--debug-view") == 0 && i + 1 < argc) {
-      settings_.debug_mode = std::clamp(std::atoi(argv[++i]), 0, 5);
-    } else if (std::strcmp(argv[i], "--turntable") == 0) {
-      settings_.auto_rotate = true;
-    } else if (std::strcmp(argv[i], "--no-shadows") == 0) {
-      settings_.shadow_enabled = false;
-    } else if (std::strcmp(argv[i], "--anim-time") == 0 && i + 1 < argc) {
-      anim_start_time_ = static_cast<float>(std::atof(argv[++i]));
-    } else if (std::strcmp(argv[i], "--capture") == 0) {
-      settings_.capture_screenshot = true;
-    } else if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
-      screenshot_.frames = argv[++i];
-    } else if (std::strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc) {
-      screenshot_.directory = argv[++i];
-    } else if (std::strcmp(argv[i], "--screenshot-format") == 0 && i + 1 < argc) {
-      screenshot_.format = argv[++i];
-    } else if (std::strcmp(argv[i], "--draw-mode") == 0 && i + 1 < argc) {
-      const char *mode = argv[++i];
-      if (std::strcmp(mode, "instanced") == 0) {
-        settings_.indirect_draw = false;
-      } else if (std::strcmp(mode, "indirect") == 0) {
-        settings_.indirect_draw = true;
-      }
-    }
-  }
-}
 
 auto Renderer::EnsureFrameResources(std::uint32_t count) -> bool {
   const auto queue_family = device_.GraphicsQueue().family_index;
@@ -101,31 +67,13 @@ auto Renderer::CreateDeferredTargets(VkExtent2D extent) -> bool {
   auto create_image = [this, extent](VkFormat format, VkImageUsageFlags usage,
                                      VkImageAspectFlags aspect, const char *name, vkw::Image &image,
                                      vkw::ImageView &view) -> bool {
-    const VkImageCreateInfo image_info{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = format,
-        .extent = {extent.width, extent.height, 1},
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = usage,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    image = allocator_.CreateImage(image_info);
+    image = allocator_.CreateImage(vkw::MakeImageCreateInfo2D(format, extent, usage));
     if (!image) {
       vkr::log::Error("failed to create {} image", name);
       return false;
     }
-    const VkImageViewCreateInfo view_info{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = image.Handle(),
-        .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = format,
-        .subresourceRange = {aspect, 0, 1, 0, 1},
-    };
-    view = allocator_.CreateImageView(view_info);
+    view =
+        allocator_.CreateImageView(vkw::MakeImageViewCreateInfo2D(image.Handle(), format, aspect));
     if (!view) {
       vkr::log::Error("failed to create {} image view", name);
       return false;
@@ -240,8 +188,9 @@ auto Renderer::CreateDescriptorPool() -> bool {
       VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kGBufferCount + 2},
       // Set 1: shadow map + material-id attachment combined samplers.
       VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
-      // Set 0: three uniform buffers + one instance SSBO per frame slot.
-      VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fif + 1},
+      // Set 0: one instance SSBO per frame slot (material set uses its own
+      // per-scene descriptor pool in SceneGpu).
+      VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fif},
   };
   return descriptor_pool_.Init(device_, pool_sizes, fif + 2) == VK_SUCCESS;
 }
@@ -347,7 +296,7 @@ void Renderer::BuildDrawList(const std::vector<glm::mat4> &worlds) {
   draw_shadow_visible_count_ = 0;
   last_draw_calls_ = 0;
   last_triangles_ = 0;
-  if (scene_ == nullptr || !scene_gpu_.Ready()) {
+  if (scene_ == nullptr || !scene_gpu_->Ready()) {
     return;
   }
   const bool wireframe = settings_.wireframe
@@ -381,7 +330,7 @@ void Renderer::BuildDrawList(const std::vector<glm::mat4> &worlds) {
         shadow_visible = light_frustum_.Intersects(center, radius);
       }
       for (const GltfMeshPrimitive &primitive : mesh.primitives) {
-        const GpuMaterial &material = scene_gpu_.Materials()[primitive.material];
+        const GpuMaterial &material = scene_gpu_->Materials()[primitive.material];
         DrawCategory category = DrawCategory::kOpaque;
         if (material.alpha_mode == GltfAlphaMode::kBlend) {
           category = DrawCategory::kTransparent;
@@ -546,7 +495,7 @@ void Renderer::UpdatePassSet() {
                                              .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
   }
   const VkDescriptorImageInfo material_id_info{
-      .sampler = bindless_.DummyNearestSampler(),
+      .sampler = context_.Bindless().DummyNearestSampler(),
       .imageView = gbuffer_views_[kGBufferCount - 1].Handle(),
       .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
   const VkDescriptorImageInfo depth_info{.imageView = depth_view_.Handle(),
@@ -600,59 +549,9 @@ auto Renderer::CreatePassSet() -> bool {
   return true;
 }
 
-auto Renderer::RegisterEnvironment() -> bool {
-  env_texture_.bindless_image = bindless_.RegisterSampled(env_texture_.view.Handle());
-  env_texture_.bindless_sampler = bindless_.RegisterSampler(env_texture_.sampler.Handle());
-  if (!env_texture_.bindless_image || !env_texture_.bindless_sampler) {
-    vkr::log::Error("bindless registry full while registering environment texture");
-    return false;
-  }
-  return true;
-}
-
-auto Renderer::LoadModel(const std::string &path) -> bool {
-  // Parse first: a failure here leaves the current scene untouched.
-  auto new_scene = LoadGltfScene(path);
-  if (new_scene == nullptr) {
-    vkr::log::Error("LoadModel: keeping the current scene ('{}' failed to load)", path);
-    return false;
-  }
-  device_->vkDeviceWaitIdle(device_.Handle());
-  // Tear down GPU scene resources (descriptor sets before their pool):
-  // SceneGpu unregisters its textures, the environment registration is
-  // retired explicitly, and Clear() then bumps every remaining generation
-  // so no handle from the old scene can validate against a reused slot.
-  scene_gpu_.Shutdown(bindless_);
-  frame_sets_.clear();
-  pass_set_.Reset();
-  descriptor_pool_.Reset();
-  if (env_texture_.bindless_image) {
-    static_cast<void>(bindless_.UnregisterSampled(env_texture_.bindless_image));
-    env_texture_.bindless_image = {};
-  }
-  if (env_texture_.bindless_sampler) {
-    static_cast<void>(bindless_.UnregisterSampler(env_texture_.bindless_sampler));
-    env_texture_.bindless_sampler = {};
-  }
-  bindless_.Clear();
-
-  scene_ = std::move(new_scene);
-  model_path_ = path;
-  if (!CreateDescriptorPool() || !EnsureDrawBuffers() || !CreateFrameSets() || !CreatePassSet()
-      || !RegisterEnvironment()
-      || !scene_gpu_.Upload(device_, allocator_, uploader_, bindless_, descriptor_pool_,
-                            material_layout_, *scene_)) {
-    vkr::log::Error("LoadModel: GPU upload failed for '{}'", path);
-    return false;
-  }
-  ui_.ClearSelection();
-  camera_.InitFromScene(*scene_);
-  animation_.Load(*scene_, -1.0F);
-  return true;
-}
-
 auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
-  if (swapchain_.Init(device_, device_.GraphicsQueue(), surface_, extent, true) != VK_SUCCESS) {
+  if (swapchain_.Init(device_, device_.GraphicsQueue(), context_.Surface(), extent, true)
+      != VK_SUCCESS) {
     return false;
   }
   if (!CreateTimestampPool()) {
@@ -720,57 +619,26 @@ auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
   if (pass_layout_.Init(device_, pass_bindings) != VK_SUCCESS) {
     return false;
   }
-  const std::array<VkDescriptorSetLayoutBinding, 1> material_bindings = {
-      VkDescriptorSetLayoutBinding{
-          .binding = 0,
-          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-          .descriptorCount = 1,
-          .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-      },
-  };
-  if (material_layout_.Init(device_, material_bindings) != VK_SUCCESS) {
-    return false;
-  }
-
-  if (!bindless_.Init(device_, allocator_, uploader_)) {
-    return false;
-  }
   if (!CreateDescriptorPool()) {
     return false;
   }
 
   if (!pipelines_.Init(device_, swapchain_.Format(), frame_layout_, pass_layout_,
-                       bindless_.Layout(), material_layout_)) {
+                       context_.Bindless().Layout(), context_.MaterialLayout())) {
     return false;
   }
 
   // Shadow map image/view/compare sampler (fixed size, created once).
   {
-    const VkImageCreateInfo shadow_info{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = kDepthFormat,
-        .extent = {kShadowMapSize, kShadowMapSize, 1},
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    shadow_image_ = allocator_.CreateImage(shadow_info);
+    shadow_image_ = allocator_.CreateImage(vkw::MakeImageCreateInfo2D(
+        kDepthFormat, {kShadowMapSize, kShadowMapSize},
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT));
     if (!shadow_image_) {
       vkr::log::Error("failed to create shadow map image");
       return false;
     }
-    const VkImageViewCreateInfo shadow_view_info{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = shadow_image_.Handle(),
-        .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = kDepthFormat,
-        .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1},
-    };
-    shadow_view_ = allocator_.CreateImageView(shadow_view_info);
+    shadow_view_ = allocator_.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+        shadow_image_.Handle(), kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT));
     const VkSamplerCreateInfo shadow_sampler_info{
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = VK_FILTER_LINEAR,
@@ -806,27 +674,6 @@ auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
       return false;
     }
   }
-  // Procedural studio environment for IBL (uploaded once; its bindless
-  // registration is refreshed on every scene reload). The mip chain is
-  // generated by UploadTexture; the lighting pass samples lod 0..7.
-  {
-    GltfSampler env_sampler{};
-    env_sampler.wrap_t = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    env_texture_ = scene_gpu_.UploadTexture(device_, allocator_, uploader_,
-                                            MakeProceduralEnvironment(256, 128), env_sampler);
-    if (!env_texture_.valid) {
-      vkr::log::Error("failed to create procedural environment texture");
-      return false;
-    }
-    std::uint64_t env_value = 0;
-    if (uploader_.Flush(env_value) != VK_SUCCESS || uploader_.Wait(env_value) != VK_SUCCESS) {
-      return false;
-    }
-    if (!RegisterEnvironment()) {
-      return false;
-    }
-  }
-
   frame_ubos_.clear();
   for (std::uint32_t slot = 0; slot < swapchain_.FramesInFlight(); ++slot) {
     vkw::Buffer ubo = allocator_.CreateBuffer(
@@ -846,8 +693,7 @@ auto Renderer::CreateGraphicsResources(VkExtent2D extent) -> bool {
   if (!EnsureFrameResources(swapchain_.FramesInFlight())) {
     return false;
   }
-  return scene_gpu_.Upload(device_, allocator_, uploader_, bindless_, descriptor_pool_,
-                           material_layout_, *scene_);
+  return true;
 }
 
 void Renderer::BindAllSets(VkCommandBuffer cmd, std::uint32_t slot) const {
@@ -859,13 +705,13 @@ void Renderer::BindAllSets(VkCommandBuffer cmd, std::uint32_t slot) const {
   if (pass_set_) {
     vkw::CmdBindDescriptorSet(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, pass_set_);
   }
-  if (bindless_.Set().Handle() != VK_NULL_HANDLE) {
+  if (context_.Bindless().Set().Handle() != VK_NULL_HANDLE) {
     vkw::CmdBindDescriptorSet(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2,
-                              bindless_.Set());
+                              context_.Bindless().Set());
   }
-  if (scene_gpu_.MaterialSet()) {
+  if (scene_gpu_ != nullptr && scene_gpu_->MaterialSet()) {
     vkw::CmdBindDescriptorSet(device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 3,
-                              scene_gpu_.MaterialSet());
+                              scene_gpu_->MaterialSet());
   }
 }
 
@@ -897,8 +743,8 @@ auto Renderer::PrepareFrameUniforms(std::uint32_t slot) -> Result {
   uniforms.frame.misc[3] = lighting_.exposure;
   std::memcpy(uniforms.frame.clear_color, settings_.clear_color,
               sizeof(uniforms.frame.clear_color));
-  uniforms.frame.env_indices[0] = env_texture_.BindlessImageIndex();
-  uniforms.frame.env_indices[1] = env_texture_.BindlessSamplerIndex();
+  uniforms.frame.env_indices[0] = scene_assets_->EnvTexture().BindlessImageIndex();
+  uniforms.frame.env_indices[1] = scene_assets_->EnvTexture().BindlessSamplerIndex();
 
   const float az = lighting_.azimuth_deg * kPi / 180.0F;
   const float el = lighting_.elevation_deg * kPi / 180.0F;
@@ -986,7 +832,7 @@ void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4
   // Directional shadow pass (depth only): visible geometry casts, except
   // BLEND materials (glass would otherwise cast a solid shadow). The map
   // stays in GENERAL so the lighting pass can sample it via set 1.
-  if (!settings_.shadow_enabled || !scene_gpu_.Ready()) {
+  if (!settings_.shadow_enabled || !scene_gpu_->Ready()) {
     return;
   }
   const VkRenderingAttachmentInfo shadow_attachment =
@@ -998,9 +844,9 @@ void Renderer::RecordShadowPass(VkCommandBuffer cmd, const std::vector<glm::mat4
   vkw::CmdBindPipeline(
       device_, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
       settings_.indirect_draw ? pipelines_.Shadow() : pipelines_.ShadowInstanced());
-  vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_.VertexBuffer().Handle(), 0);
-  vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_.IndexBuffer().Handle(), 0,
-                          scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
+  vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_->VertexBuffer().Handle(), 0);
+  vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_->IndexBuffer().Handle(), 0,
+                          scene_gpu_->IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   BindAllSets(cmd, slot);
   // Shadow casters are the opaque draw categories (instance prefix
   // [0, transparent base)), light-frustum filtered in WriteDrawBuffers.
@@ -1054,15 +900,15 @@ void Renderer::RecordGBufferPass(VkCommandBuffer cmd, const std::vector<glm::mat
   BindAllSets(cmd, slot);
   // Guarded so a failed runtime reload (null buffers) degrades to a clear
   // screen instead of invalid binds.
-  if (scene_gpu_.Ready()) {
-    vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_.VertexBuffer().Handle(), 0);
-    vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_.IndexBuffer().Handle(), 0,
-                            scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
+  if (scene_gpu_->Ready()) {
+    vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_->VertexBuffer().Handle(), 0);
+    vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_->IndexBuffer().Handle(), 0,
+                            scene_gpu_->IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   }
 
   // Draw-list driven: items are grouped by category in instance order.
   // (Draw-call/triangle stats are counted in BuildDrawList.)
-  if (scene_gpu_.Ready()) {
+  if (scene_gpu_->Ready()) {
     if (settings_.indirect_draw) {
       for (std::uint32_t category_index = 0;
            category_index < static_cast<std::uint32_t>(DrawCategory::kTransparent);
@@ -1150,14 +996,14 @@ void Renderer::RecordTransparencyPass(VkCommandBuffer cmd, const std::vector<glm
   vkw::CmdBeginRendering(device_, cmd, swapchain_.Extent(), attachments, &depth_attachment);
   vkw::CmdSetViewportScissor(device_, cmd, swapchain_.Extent());
   BindAllSets(cmd, slot);
-  if (scene_gpu_.Ready()) {
-    vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_.VertexBuffer().Handle(), 0);
-    vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_.IndexBuffer().Handle(), 0,
-                            scene_gpu_.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
+  if (scene_gpu_->Ready()) {
+    vkw::CmdBindVertexBuffer(device_, cmd, 0, scene_gpu_->VertexBuffer().Handle(), 0);
+    vkw::CmdBindIndexBuffer(device_, cmd, scene_gpu_->IndexBuffer().Handle(), 0,
+                            scene_gpu_->IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
   }
 
   // Transparent draws come from the draw list's transparent category.
-  if (scene_gpu_.Ready()) {
+  if (scene_gpu_->Ready()) {
     const std::uint32_t category_index = static_cast<std::uint32_t>(DrawCategory::kTransparent);
     const std::uint32_t begin = draw_category_bases_[category_index];
     const std::uint32_t count = draw_visible_counts_[category_index];
@@ -1343,7 +1189,7 @@ auto Renderer::RenderFrame() -> Result {
   const auto frame_start = std::chrono::steady_clock::now();
   int pixel_width = 0;
   int pixel_height = 0;
-  if (!SDL_GetWindowSizeInPixels(window_, &pixel_width, &pixel_height)) {
+  if (!SDL_GetWindowSizeInPixels(context_.Window(), &pixel_width, &pixel_height)) {
     vkr::log::Error("SDL_GetWindowSizeInPixels failed: {}", SDL_GetError());
     return Result::kFailure;
   }
@@ -1393,14 +1239,14 @@ auto Renderer::RenderFrame() -> Result {
   if (ui_.Visible() && ui_.Initialized()) {
     // Poll the display content scale so moving the window between monitors
     // (or changing OS scaling) rescales the UI immediately.
-    ui_.PollDisplayScale(window_);
+    ui_.PollDisplayScale(context_.Window());
     ui_.BeginFrame();
     const FrameStats stats{.frame_ms = frame_ms_ema_,
                            .last_frame_ms = last_frame_ms_,
                            .frames_presented = frames_presented_,
                            .draw_calls = last_draw_calls_,
                            .triangles = last_triangles_};
-    UiContext ui_context{.scene = scene_.get(),
+    UiContext ui_context{.scene = scene_,
                          .camera = &camera_.State(),
                          .lighting = &lighting_,
                          .settings = &settings_,
@@ -1507,90 +1353,32 @@ auto Renderer::RenderFrame() -> Result {
   frame_ms_ema_ = frame_ms_ema_ == 0.0 ? frame_ms : frame_ms_ema_ * 0.9 + frame_ms * 0.1;
   last_frame_ms_ = static_cast<float>(frame_ms);
   FinishCapture(capture_buffer);
-  if (max_frames_ > 0 && frames_presented_ >= static_cast<std::uint64_t>(max_frames_)) {
+  if (options_.max_frames > 0
+      && frames_presented_ >= static_cast<std::uint64_t>(options_.max_frames)) {
     return Result::kSuccess;
   }
   return Result::kContinue;
 }
 
-auto Renderer::Init(int argc, char **argv) -> Result {
-  ParseArgs(argc, argv);
-  if (model_path_.empty()) {
-    model_path_ = default_model_path_;
-  }
-  if (model_path_.empty()) {
-    std::fprintf(stderr,
-                 "usage: vk_renderer --model <scene.gltf|scene.glb> [--frames N] "
-                 "[--no-ui] [--fps] [--screenshot ...]\n");
-    return Result::kFailure;
-  }
-  scene_ = LoadGltfScene(model_path_);
-  if (scene_ == nullptr) {
-    return Result::kFailure;
-  }
+auto Renderer::Init(SceneAssets &scene) -> Result {
+  ui_.SetVisible(options_.show_ui);
+  settings_.debug_mode = std::clamp(options_.debug_view, 0, 5);
+  settings_.auto_rotate = options_.auto_rotate;
+  settings_.shadow_enabled = options_.shadow_enabled;
+  settings_.capture_screenshot = options_.capture_screenshot;
+  settings_.indirect_draw = options_.indirect_draw;
 
-  if (!SDL_Init(SDL_INIT_VIDEO)) {
-    vkr::log::Error("SDL_Init(SDL_INIT_VIDEO) failed: {}", SDL_GetError());
+  if (!scene.Ready()) {
+    vkr::log::Error("Renderer::Init requires uploaded scene assets");
     return Result::kFailure;
   }
-  // SDL_WINDOW_HIGH_PIXEL_DENSITY makes the framebuffer match physical
-  // pixels on scaled displays (Windows DPI / Android density); portable
-  // across SDL targets, unlike Win32-specific DPI APIs.
-  window_ =
-      SDL_CreateWindow("vk-renderer", 1280, 720,
-                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-  if (window_ == nullptr) {
-    vkr::log::Error("SDL_CreateWindow failed: {}", SDL_GetError());
-    return Result::kFailure;
-  }
-
-  Uint32 extension_count = 0;
-  const char *const *extensions = SDL_Vulkan_GetInstanceExtensions(&extension_count);
-  if (extensions == nullptr) {
-    vkr::log::Error("SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
-    return Result::kFailure;
-  }
-
-  vkw::InstanceCreateInfo inst_info{
-      .app_name = "vk_renderer",
-      .instance_extensions = std::span(extensions, extension_count),
-      .diagnostic_sink = {.callback = &vkr::log::FrameworkDiagnostic, .user_data = nullptr},
-  };
-  if (!screenshot_.Configure(inst_info)) {
-    return Result::kFailure;
-  }
-  if (instance_.Init(inst_info) != VK_SUCCESS) {
-    return Result::kFailure;
-  }
-
-  constexpr std::array<const char *, 1> kDeviceExtensions = {
-      VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-  };
-  if (device_.Init(instance_, vkw::DeviceCreateInfo{.device_extensions = kDeviceExtensions})
-      != VK_SUCCESS) {
-    return Result::kFailure;
-  }
-  // The deferred renderer is built on bindless descriptor arrays (set 2).
-  if (!device_.DescriptorIndexingSupported()) {
-    vkr::log::Error("device lacks descriptor indexing support required for bindless rendering");
-    return Result::kFailure;
-  }
-
-  if (!SDL_Vulkan_CreateSurface(window_, instance_.Handle(), nullptr, &surface_)) {
-    vkr::log::Error("SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
-    return Result::kFailure;
-  }
-
-  if (allocator_.Init(device_) != VK_SUCCESS) {
-    return Result::kFailure;
-  }
-  if (uploader_.Init(device_, device_.GraphicsQueue()) != VK_SUCCESS) {
-    return Result::kFailure;
-  }
+  scene_assets_ = &scene;
+  scene_ = &scene.Scene();
+  scene_gpu_ = &scene.Gpu();
 
   int pixel_width = 0;
   int pixel_height = 0;
-  if (!SDL_GetWindowSizeInPixels(window_, &pixel_width, &pixel_height) || pixel_width <= 0
+  if (!SDL_GetWindowSizeInPixels(context_.Window(), &pixel_width, &pixel_height) || pixel_width <= 0
       || pixel_height <= 0) {
     vkr::log::Error("invalid window pixel size {}x{}", pixel_width, pixel_height);
     return Result::kFailure;
@@ -1602,16 +1390,36 @@ auto Renderer::Init(int argc, char **argv) -> Result {
   if (!CreateGraphicsResources(initial_extent)) {
     return Result::kFailure;
   }
-  if (!ui_.Init(window_, device_, swapchain_.Format(), swapchain_.ImageCount())) {
+  if (!ui_.Init(context_.Window(), device_, swapchain_.Format(), swapchain_.ImageCount())) {
     return Result::kFailure;
   }
   camera_.InitFromScene(*scene_);
-  if (start_fps_) {
+  if (options_.start_fps) {
     camera_.SetMode(CameraMode::kFps);
   }
-  animation_.Load(*scene_, anim_start_time_);
+  animation_.Load(*scene_, options_.animation_time.value_or(-1.0F));
   initialized_ = true;
   return Result::kContinue;
+}
+
+auto Renderer::SetScene(SceneAssets &scene) -> bool {
+  if (!initialized_ || !scene.Ready()) {
+    return false;
+  }
+  device_->vkDeviceWaitIdle(device_.Handle());
+  scene_assets_ = &scene;
+  scene_ = &scene.Scene();
+  scene_gpu_ = &scene.Gpu();
+  frame_sets_.clear();
+  pass_set_.Reset();
+  descriptor_pool_.Reset();
+  if (!CreateDescriptorPool() || !EnsureDrawBuffers() || !CreateFrameSets() || !CreatePassSet()) {
+    return false;
+  }
+  ui_.ClearSelection();
+  camera_.InitFromScene(*scene_);
+  animation_.Load(*scene_, -1.0F);
+  return true;
 }
 
 auto Renderer::Iterate() -> Result {
@@ -1729,13 +1537,6 @@ auto Renderer::HandleEvent(const SDL_Event &event) -> Result {
         camera_.Zoom(event.wheel.y);
       }
       break;
-    case SDL_EVENT_DROP_FILE:
-      if (event.drop.data != nullptr) {
-        // SDL3 drop strings are temporary-linked memory owned by SDL: copy
-        // the path immediately (never free it here).
-        LoadModel(std::string(event.drop.data));
-      }
-      break;
     default:
       break;
   }
@@ -1752,14 +1553,11 @@ void Renderer::Shutdown(bool success) {
     device_->vkDeviceWaitIdle(device_.Handle());
   }
   ui_.Shutdown(device_);
-  scene_gpu_.Shutdown(bindless_);
   frame_sets_.clear();
   instance_buffers_.clear();
   arg_buffers_.clear();
   pass_set_.Reset();
-  bindless_.Shutdown();
   frame_ubos_.clear();
-  env_texture_ = GpuTexture{};
   pipelines_.Shutdown();
   if (timestamp_pool_ != VK_NULL_HANDLE && device_) {
     device_->vkDestroyQueryPool(device_.Handle(), timestamp_pool_, nullptr);
@@ -1768,7 +1566,6 @@ void Renderer::Shutdown(bool success) {
   descriptor_pool_.Reset();
   frame_layout_.Reset();
   pass_layout_.Reset();
-  material_layout_.Reset();
   hdr_view_.Reset();
   hdr_image_.Reset();
   for (std::size_t i = 0; i < kGBufferCount; ++i) {
@@ -1783,21 +1580,10 @@ void Renderer::Shutdown(bool success) {
   command_buffers_.clear();
   pools_.clear();
   frame_sync_.Shutdown();
-  uploader_.Shutdown();
-  allocator_.Shutdown();
   swapchain_.Shutdown();
-  if (surface_ != VK_NULL_HANDLE) {
-    if (instance_) {
-      SDL_Vulkan_DestroySurface(instance_.Handle(), surface_, nullptr);
-    }
-    surface_ = VK_NULL_HANDLE;
-  }
-  device_.Shutdown();
-  instance_.Shutdown();
-  if (window_ != nullptr) {
-    SDL_DestroyWindow(window_);
-    window_ = nullptr;
-  }
+  scene_assets_ = nullptr;
+  scene_ = nullptr;
+  scene_gpu_ = nullptr;
 }
 
 }  // namespace vkr

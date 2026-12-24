@@ -1,10 +1,10 @@
 #include "render/BindlessResources.hpp"
-#include "core/Log.hpp"
 
 #include <array>
 #include <span>
 
 #include "core/GpuCommon.hpp"
+#include "core/Log.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/Common.hpp"
 
@@ -30,27 +30,11 @@ auto BindlessResources::Init(const vkw::Device &device, vkw::Allocator &allocato
 
   // Slot-0 dummy sampled image: 1x1 opaque white, uploaded through the
   // uploader (records are flushed/waited below together with parking).
-  const VkImageCreateInfo dummy_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      .imageType = VK_IMAGE_TYPE_2D,
-      .format = VK_FORMAT_R8G8B8A8_UNORM,
-      .extent = {1, 1, 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-  };
-  dummy_image_ = allocator.CreateImage(dummy_info);
-  const VkImageViewCreateInfo dummy_view_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = dummy_image_.Handle(),
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = VK_FORMAT_R8G8B8A8_UNORM,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-  };
-  dummy_image_view_ = allocator.CreateImageView(dummy_view_info);
+  dummy_image_ = allocator.CreateImage(
+      vkw::MakeImageCreateInfo2D(VK_FORMAT_R8G8B8A8_UNORM, {1, 1},
+                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
+  dummy_image_view_ = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+      dummy_image_.Handle(), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT));
   const VkSamplerCreateInfo dummy_sampler_info{
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = VK_FILTER_LINEAR,
@@ -73,27 +57,11 @@ auto BindlessResources::Init(const vkw::Device &device, vkw::Allocator &allocato
   dummy_nearest_sampler_ = allocator.CreateSampler(dummy_nearest_info);
 
   // Slot-0 dummy storage image (contents never read by current shaders).
-  const VkImageCreateInfo storage_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      .imageType = VK_IMAGE_TYPE_2D,
-      .format = VK_FORMAT_R16G16B16A16_SFLOAT,
-      .extent = {1, 1, 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-  };
-  dummy_storage_image_ = allocator.CreateImage(storage_info);
-  const VkImageViewCreateInfo storage_view_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = dummy_storage_image_.Handle(),
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = VK_FORMAT_R16G16B16A16_SFLOAT,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-  };
-  dummy_storage_view_ = allocator.CreateImageView(storage_view_info);
+  dummy_storage_image_ = allocator.CreateImage(
+      vkw::MakeImageCreateInfo2D(VK_FORMAT_R16G16B16A16_SFLOAT, {1, 1},
+                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT));
+  dummy_storage_view_ = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+      dummy_storage_image_.Handle(), VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT));
 
   // Slot-0 dummy storage buffer (zeroed).
   dummy_storage_buffer_ =

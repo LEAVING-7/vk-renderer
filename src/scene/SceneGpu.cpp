@@ -1,5 +1,4 @@
 #include "scene/SceneGpu.hpp"
-#include "core/Log.hpp"
 
 #include <array>
 #include <cstdio>
@@ -7,11 +6,29 @@
 #include <span>
 
 #include "core/GpuCommon.hpp"
+#include "core/Log.hpp"
 #include "render/ShaderLayout.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/DebugUtils.hpp"
 
 namespace vkr {
+
+auto LoadMipZero(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
+                 const vkw::Image &image, VkExtent2D extent, std::span<const std::byte> data)
+    -> bool {
+  const bool host_copy = device.HostImageCopySupported() && allocator.HostImageCopyEnabled()
+                         && (image.Usage() & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) != 0
+                         && allocator.SupportsHostImageCopyLayout(VK_IMAGE_LAYOUT_GENERAL)
+                         && device->vkTransitionImageLayout != nullptr
+                         && device->vkCopyMemoryToImage != nullptr;
+  if (host_copy) {
+    return vkw::UploadImageDataHostCopy(device, allocator, image, extent, data,
+                                        VK_IMAGE_LAYOUT_GENERAL)
+           == VK_SUCCESS;
+  }
+  return uploader.UploadImageData(allocator, image, extent, data, VK_IMAGE_LAYOUT_GENERAL)
+         == VK_SUCCESS;
+}
 
 auto SceneGpu::UploadTexture(const vkw::Device &device, vkw::Allocator &allocator,
                              vkw::Uploader &uploader, const TextureData &data,
@@ -24,32 +41,17 @@ auto SceneGpu::UploadTexture(const vkw::Device &device, vkw::Allocator &allocato
   const std::uint32_t total_mips =
       generate_mips ? vkw::MipLevelCount(data.width, data.height) : mip_levels;
 
-  const VkImageCreateInfo image_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      .imageType = VK_IMAGE_TYPE_2D,
-      .format = data.format,
-      .extent = {data.width, data.height, 1},
-      .mipLevels = total_mips,
-      .arrayLayers = 1,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-               | (generate_mips ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0U),
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-  };
-  out.image = allocator.CreateImage(image_info);
+  out.image = allocator.CreateImage(
+      vkw::MakeImageCreateInfo2D(data.format, {data.width, data.height},
+                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                                     | (generate_mips ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0U),
+                                 total_mips));
   if (!out.image) {
     vkr::log::Error("failed to create texture image ({}x{})", data.width, data.height);
     return out;
   }
-  const VkImageViewCreateInfo view_info{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = out.image.Handle(),
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = data.format,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, total_mips, 0, 1},
-  };
-  out.view = allocator.CreateImageView(view_info);
+  out.view = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
+      out.image.Handle(), data.format, VK_IMAGE_ASPECT_COLOR_BIT, total_mips));
   const VkSamplerCreateInfo sampler_info{
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = sampler.mag_filter,
@@ -75,37 +77,43 @@ auto SceneGpu::UploadTexture(const vkw::Device &device, vkw::Allocator &allocato
   }
 
   if (mip_levels == 1 && !generate_mips) {
-    if (uploader.UploadImageData(allocator, out.image, {data.width, data.height}, data.levels[0],
-                                 VK_IMAGE_LAYOUT_GENERAL)
-        != VK_SUCCESS) {
-      vkr::log::Error("failed to record texture upload");
+    if (!LoadMipZero(device, allocator, uploader, out.image, {data.width, data.height},
+                     data.levels[0])) {
+      vkr::log::Error("failed to upload texture");
       return out;
     }
   } else if (generate_mips) {
-    if (uploader.UploadImageData(allocator, out.image, {data.width, data.height}, data.levels[0],
-                                 VK_IMAGE_LAYOUT_GENERAL)
-        != VK_SUCCESS) {
-      vkr::log::Error("failed to record texture upload");
+    if (!LoadMipZero(device, allocator, uploader, out.image, {data.width, data.height},
+                     data.levels[0])) {
+      vkr::log::Error("failed to upload texture");
       return out;
     }
     if (vkw::GenerateMipmaps(device, uploader, out.image) != VK_SUCCESS) {
       vkr::log::Error("mip generation failed; texture stays single-level");
     }
   } else {
-    // Stored mip levels (KTX2): stage the concatenated payload once, then
-    // copy each level with the uploader's pending batch. The staging buffer
-    // is retained in pending_staging_ until the batch is waited on.
-    std::vector<std::byte> concat;
+    // Stored mip levels (KTX2): write each level directly into its offset in
+    // one staging buffer (no concatenated payload copy), then copy each level
+    // with the uploader's pending batch. The staging buffer is retained in
+    // pending_staging_ until the batch is waited on.
     std::vector<VkDeviceSize> offsets;
+    offsets.reserve(data.levels.size());
+    VkDeviceSize total_size = 0;
     for (const auto &level : data.levels) {
-      offsets.push_back(concat.size());
-      concat.insert(concat.end(), level.begin(), level.end());
+      offsets.push_back(total_size);
+      total_size += static_cast<VkDeviceSize>(level.size());
     }
     vkw::Buffer staging =
-        allocator.CreateBuffer(HostBufferDesc(concat.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
-    if (!staging || !staging.Write(std::span(concat))) {
-      vkr::log::Error("failed to stage KTX2 texture data");
+        allocator.CreateBuffer(HostBufferDesc(total_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
+    if (!staging) {
+      vkr::log::Error("failed to create KTX2 staging buffer");
       return out;
+    }
+    for (std::size_t level = 0; level < data.levels.size(); ++level) {
+      if (!staging.Write(data.levels[level], static_cast<std::size_t>(offsets[level]))) {
+        vkr::log::Error("failed to stage KTX2 texture data");
+        return out;
+      }
     }
     const VkImage image_handle = out.image.Handle();
     const std::uint32_t width = data.width;
@@ -149,9 +157,8 @@ auto SceneGpu::RegisterTexture(BindlessResources &bindless, GpuTexture &texture)
 }
 
 auto SceneGpu::Upload(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
-                      BindlessResources &bindless, vkw::DescriptorPool &descriptor_pool,
-                      const vkw::DescriptorSetLayout &material_layout, const GltfScene &scene)
-    -> bool {
+                      BindlessResources &bindless, const vkw::DescriptorSetLayout &material_layout,
+                      const GltfScene &scene) -> bool {
   // Batch 1: merged vertex/index buffers.
   std::uint64_t value = 0;
   vertex_buffer_ = uploader.UploadBuffer(
@@ -178,7 +185,8 @@ auto SceneGpu::Upload(const vkw::Device &device, vkw::Allocator &allocator, vkw:
     data.width = 1;
     data.height = 1;
     data.srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
-    data.levels.push_back({texel.begin(), texel.end()});
+    data.owned_pixels.assign(texel.begin(), texel.end());
+    data.levels.push_back(std::span<const std::byte>(data.owned_pixels));
     return UploadTexture(device, allocator, uploader, data, GltfSampler{});
   };
   dummy_srgb_ = make_dummy(VK_FORMAT_R8G8B8A8_SRGB,
@@ -243,11 +251,21 @@ auto SceneGpu::Upload(const vkw::Device &device, vkw::Allocator &allocator, vkw:
     return {gpu.BindlessImageIndex(), gpu.BindlessSamplerIndex()};
   };
 
-  std::vector<MaterialData> material_data;
-  material_data.reserve(std::max<std::size_t>(scene.materials.size(), 1));
+  const std::size_t material_count = std::max<std::size_t>(scene.materials.size(), 1);
+  const VkDeviceSize material_bytes =
+      static_cast<VkDeviceSize>(material_count * sizeof(MaterialData));
+  material_buffer_ =
+      allocator.CreateBuffer(HostBufferDesc(material_bytes, VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT));
+  if (!material_buffer_ || material_buffer_.Mapped() == nullptr) {
+    vkr::log::Error("failed to create material SSBO");
+    return false;
+  }
+  auto *material_entries = static_cast<MaterialData *>(material_buffer_.Mapped());
+  std::memset(material_entries, 0, static_cast<std::size_t>(material_bytes));
   materials_.clear();
-  for (const GltfMaterial &source : scene.materials) {
-    MaterialData entry{};
+  for (std::size_t material_index = 0; material_index < scene.materials.size(); ++material_index) {
+    const GltfMaterial &source = scene.materials[material_index];
+    MaterialData &entry = material_entries[material_index];
     std::memcpy(entry.base_color, source.base_color, sizeof(entry.base_color));
     std::memcpy(entry.emissive, source.emissive, sizeof(entry.emissive));
     entry.params0[0] = source.metallic;
@@ -277,25 +295,23 @@ auto SceneGpu::Upload(const vkw::Device &device, vkw::Allocator &allocator, vkw:
     entry.tex_flags[1] = has_texture(source.metalrough_texture) ? 1U : 0U;
     entry.tex_flags[2] = has_texture(source.normal_texture) ? 1U : 0U;
     entry.tex_flags[3] = has_texture(source.emissive_texture) ? 1U : 0U;
-    material_data.push_back(entry);
     materials_.push_back(
         GpuMaterial{.alpha_mode = source.alpha_mode, .double_sided = source.double_sided});
   }
-
-  // One SSBO for the whole scene (set 3, binding 0), written on the CPU.
-  // (The loader always appends a default material, but never hand the
-  // allocator a zero-sized buffer if that invariant ever changes.)
-  if (material_data.empty()) {
-    material_data.push_back(MaterialData{});
-  }
-  material_buffer_ = allocator.CreateBuffer(
-      HostBufferDesc(static_cast<VkDeviceSize>(material_data.size() * sizeof(MaterialData)),
-                     VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT));
-  if (!material_buffer_ || !material_buffer_.Write(std::as_bytes(std::span(material_data)))) {
-    vkr::log::Error("failed to create material SSBO");
+  if (!material_buffer_.Flush()) {
+    vkr::log::Error("failed to flush material SSBO");
     return false;
   }
-  material_set_ = descriptor_pool.Allocate(material_layout);
+  if (!material_pool_) {
+    const std::array<VkDescriptorPoolSize, 1> pool_sizes = {
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+    };
+    if (material_pool_.Init(device, pool_sizes, 1) != VK_SUCCESS) {
+      vkr::log::Error("failed to create material descriptor pool");
+      return false;
+    }
+  }
+  material_set_ = material_pool_.Allocate(material_layout);
   if (!material_set_) {
     vkr::log::Error("failed to allocate material descriptor set");
     return false;
@@ -344,6 +360,7 @@ void SceneGpu::Shutdown(BindlessResources &bindless) {
     unregister_texture(*dummy);
   }
   material_set_.Reset();
+  material_pool_.Reset();
   material_buffer_.Reset();
   materials_.clear();
   textures_.clear();

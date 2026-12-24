@@ -14,13 +14,18 @@ include(cmake/SceneAssets.cmake)
 # --- Renderer library ---------------------------------------------------------
 add_library(vkr_renderer STATIC
     src/animation/AnimationPlayer.cpp
+    src/app/Application.cpp
+    src/app/Options.cpp
+    src/app/RenderContext.cpp
     src/app/Renderer.cpp
     src/camera/CameraController.cpp
     src/core/Log.cpp
+    src/platform/FileMapping.cpp
     src/platform/Screenshot.cpp
     src/render/BindlessResources.cpp
     src/render/PipelineSet.cpp
     src/scene/GltfLoader.cpp
+    src/scene/SceneAssets.cpp
     src/scene/SceneGpu.cpp
     src/scene/TextureLoader.cpp
     src/ui/DebugUi.cpp

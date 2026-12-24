@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,8 @@
 #include <glm/glm.hpp>
 
 namespace vkr {
+
+class MappedFile;
 
 // Interleaved vertex layout shared by the loader output and the renderer's
 // vertex input state (48 bytes, no padding).
@@ -81,11 +84,15 @@ struct GltfSampler {
   VkSamplerAddressMode wrap_t = VK_SAMPLER_ADDRESS_MODE_REPEAT;
 };
 
-// One glTF image as encoded bytes (PNG/KTX2/...). Decoding happens in
-// TextureLoader; `encoded` is empty when the source could not be read.
+// One glTF image as a view of encoded bytes (PNG/KTX2/...). Decoding happens
+// in TextureLoader; `encoded` is empty when the source could not be read.
+// `mapping` or `owned_bytes` keeps the viewed storage alive without copying
+// the image payload.
 struct GltfImage {
   std::string name;
-  std::vector<std::byte> encoded;
+  std::span<const std::byte> encoded;
+  std::shared_ptr<const MappedFile> mapping;
+  std::shared_ptr<const std::vector<std::byte>> owned_bytes;
 };
 
 struct GltfTexture {

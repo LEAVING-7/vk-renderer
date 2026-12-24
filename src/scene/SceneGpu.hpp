@@ -54,11 +54,12 @@ class SceneGpu final {
  public:
   // Uploads buffers/textures, registers every texture (and dummy) in
   // `bindless`, then builds the material SSBO and binds it into a new set 3
-  // allocated from `descriptor_pool`. The textures must already have been
-  // cleared from the registry by the caller (see BindlessResources::Clear).
+  // allocated from the scene's own material descriptor pool. The textures must
+  // already have been cleared from the registry by the caller (see
+  // BindlessResources::Clear). Called by the external SceneAssets uploader.
   auto Upload(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
-              BindlessResources &bindless, vkw::DescriptorPool &descriptor_pool,
-              const vkw::DescriptorSetLayout &material_layout, const GltfScene &scene) -> bool;
+              BindlessResources &bindless, const vkw::DescriptorSetLayout &material_layout,
+              const GltfScene &scene) -> bool;
 
   // Uploads one texture image/view/sampler (also used for the procedural
   // environment); does not register it in the bindless set. Staging buffers
@@ -116,8 +117,9 @@ class SceneGpu final {
   GpuTexture dummy_linear_;
   GpuTexture dummy_black_;
   GpuTexture dummy_normal_;
-  // Material SSBO (set 3, binding 0) and its descriptor set.
+  // Material SSBO (set 3, binding 0), its descriptor set and dedicated pool.
   vkw::Buffer material_buffer_;
+  vkw::DescriptorPool material_pool_;
   vkw::DescriptorSet material_set_;
 };
 

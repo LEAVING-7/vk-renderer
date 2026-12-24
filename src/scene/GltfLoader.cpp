@@ -7,8 +7,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
 
 #include "core/Log.hpp"
+#include "platform/FileMapping.hpp"
 #include "vkw/Common.hpp"
 #include "vkw/DebugUtils.hpp"
 
@@ -77,23 +82,60 @@ auto DirectoryOf(const std::string &path) -> std::string {
   return (slash == std::string::npos) ? std::string{} : path.substr(0, slash + 1);
 }
 
-auto ReadWholeFile(const std::string &path) -> std::vector<std::byte> {
-  std::FILE *file = std::fopen(path.c_str(), "rb");
-  if (file == nullptr) {
-    return {};
-  }
-  std::fseek(file, 0, SEEK_END);
-  const long size = std::ftell(file);
-  std::fseek(file, 0, SEEK_SET);
-  std::vector<std::byte> bytes;
-  if (size > 0) {
-    bytes.resize(static_cast<std::size_t>(size));
-    if (std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
-      bytes.clear();
+// Tracks mmap'd files for one loader call. cgltf's custom file callbacks hand
+// out mapped views and release is a no-op: cgltf buffers and GltfImage views
+// stay valid until the pool is destroyed (images also own their mapping).
+class MappingPool final {
+ public:
+  auto Open(const std::string &path) -> std::shared_ptr<const MappedFile> {
+    auto mapping = MappedFile::Open(path);
+    if (mapping) {
+      mappings_.push_back(mapping);
     }
+    return mapping;
   }
-  std::fclose(file);
-  return bytes;
+
+  [[nodiscard]]
+  auto FindContaining(const std::byte *data, std::size_t size)
+      -> std::shared_ptr<const MappedFile> {
+    const auto begin = reinterpret_cast<std::uintptr_t>(data);
+    const auto end = begin + size;
+    for (const auto &mapping : mappings_) {
+      const auto bytes = mapping->Bytes();
+      const auto mapping_begin = reinterpret_cast<std::uintptr_t>(bytes.data());
+      const auto mapping_end = mapping_begin + bytes.size();
+      if (begin >= mapping_begin && end <= mapping_end) {
+        return mapping;
+      }
+    }
+    return nullptr;
+  }
+
+ private:
+  std::vector<std::shared_ptr<const MappedFile>> mappings_;
+};
+
+auto MapFileRead(const cgltf_memory_options * /*memory_options*/,
+                 const cgltf_file_options *file_options, const char *path, cgltf_size *size,
+                 void **data) -> cgltf_result {
+  auto *pool =
+      static_cast<MappingPool *>(file_options != nullptr ? file_options->user_data : nullptr);
+  auto mapping = pool != nullptr ? pool->Open(path) : MappedFile::Open(path);
+  if (!mapping) {
+    return cgltf_result_file_not_found;
+  }
+  const auto bytes = mapping->Bytes();
+  *data = const_cast<std::byte *>(bytes.data());
+  if (size != nullptr) {
+    *size = static_cast<cgltf_size>(bytes.size());
+  }
+  return cgltf_result_success;
+}
+
+void MapFileRelease(const cgltf_memory_options * /*memory_options*/,
+                    const cgltf_file_options * /*file_options*/, void * /*data*/,
+                    cgltf_size /*size*/) {
+  // MappingPool owns the mapped pages; cgltf only borrows the view.
 }
 
 auto MapWrap(cgltf_wrap_mode mode) -> VkSamplerAddressMode {
@@ -451,7 +493,11 @@ auto NodeLocalMatrix(const GltfSceneNode &node) -> glm::mat4 {
 }
 
 auto LoadGltfScene(const std::string &path) -> std::unique_ptr<GltfScene> {
+  MappingPool mappings;
   cgltf_options options{};
+  options.file.read = &MapFileRead;
+  options.file.release = &MapFileRelease;
+  options.file.user_data = &mappings;
   cgltf_data *data = nullptr;
   if (cgltf_parse_file(&options, path.c_str(), &data) != cgltf_result_success || data == nullptr) {
     vkr::log::Error("cgltf_parse_file failed for '{}'", path);
@@ -467,9 +513,9 @@ auto LoadGltfScene(const std::string &path) -> std::unique_ptr<GltfScene> {
   scene->source_path = path;
   SceneBuilder builder{*scene, *data};
 
-  // Images: copy encoded bytes out before cgltf_free(). KHR_texture_basisu
-  // images live in `basisu_image` on the texture and are picked here through
-  // the texture conversion below.
+  // Images: keep a view into the mapped file instead of copying the encoded
+  // bytes out of cgltf. Fall back to an owned copy only when the source data
+  // was allocated by cgltf itself (e.g. base64 buffer).
   const std::string directory = DirectoryOf(path);
   scene->images.reserve(data->images_count);
   for (cgltf_size i = 0; i < data->images_count; ++i) {
@@ -479,15 +525,26 @@ auto LoadGltfScene(const std::string &path) -> std::unique_ptr<GltfScene> {
     if (image.buffer_view != nullptr) {
       const cgltf_buffer_view &view = *image.buffer_view;
       const auto *begin = static_cast<const std::byte *>(view.buffer->data) + view.offset;
-      out.encoded.assign(begin, begin + view.size);
+      const auto size = static_cast<std::size_t>(view.size);
+      if (auto mapping = mappings.FindContaining(begin, size)) {
+        out.encoded = std::span<const std::byte>(begin, size);
+        out.mapping = std::move(mapping);
+      } else if (size > 0) {
+        auto owned = std::make_shared<std::vector<std::byte>>(begin, begin + size);
+        out.encoded = std::span<const std::byte>(*owned);
+        out.owned_bytes = std::move(owned);
+      }
     } else if (image.uri != nullptr && image.uri[0] != '\0') {
       if (std::strncmp(image.uri, "data:", 5) == 0) {
         vkr::log::Error("data-URI textures are not supported (image '{}')", out.name);
-      } else {
-        out.encoded = ReadWholeFile(directory + image.uri);
+      } else if (auto mapping = mappings.Open(directory + image.uri)) {
+        out.encoded = mapping->Bytes();
+        out.mapping = std::move(mapping);
         if (out.encoded.empty()) {
           vkr::log::Error("failed to read glTF image '{}' relative to '{}'", image.uri, path);
         }
+      } else {
+        vkr::log::Error("failed to read glTF image '{}' relative to '{}'", image.uri, path);
       }
     }
     scene->images.push_back(std::move(out));

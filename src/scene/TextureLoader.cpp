@@ -1,12 +1,13 @@
 #include "scene/TextureLoader.hpp"
-#include "core/Log.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
+#include <memory>
 #include <utility>
 
+#include "core/Log.hpp"
+#include "platform/FileMapping.hpp"
 #include "vkw/Common.hpp"
 #include "vkw/DebugUtils.hpp"
 
@@ -15,25 +16,6 @@
 
 namespace vkr {
 namespace {
-
-auto ReadFileBytes(const std::string &path) -> std::vector<std::byte> {
-  std::FILE *file = std::fopen(path.c_str(), "rb");
-  if (file == nullptr) {
-    return {};
-  }
-  std::fseek(file, 0, SEEK_END);
-  const long size = std::ftell(file);
-  std::fseek(file, 0, SEEK_SET);
-  std::vector<std::byte> bytes;
-  if (size > 0) {
-    bytes.resize(static_cast<std::size_t>(size));
-    if (std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
-      bytes.clear();
-    }
-  }
-  std::fclose(file);
-  return bytes;
-}
 
 // Decodes a PNG held in memory to tightly packed RGBA8 via libspng. Returns
 // an empty span when the input is not a decodable PNG.
@@ -98,6 +80,14 @@ auto AdjustSrgbVariant(VkFormat format, bool srgb_hint) -> VkFormat {
   return format;
 }
 
+struct KtxTextureDeleter final {
+  void operator()(ktxTexture2 *texture) const noexcept {
+    if (texture != nullptr) {
+      ktxTexture_Destroy(ktxTexture(texture));
+    }
+  }
+};
+
 auto LoadKtx2(std::span<const std::byte> encoded, bool srgb_hint, const std::string &source_name)
     -> std::unique_ptr<TextureData> {
   ktxTexture2 *texture = nullptr;
@@ -106,17 +96,17 @@ auto LoadKtx2(std::span<const std::byte> encoded, bool srgb_hint, const std::str
       KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT, &texture);
   if (result != KTX_SUCCESS || texture == nullptr) {
     vkr::log::Error("KTX2 decode failed for '{}' (libktx error {})", source_name,
-                     static_cast<int>(result));
+                    static_cast<int>(result));
     return nullptr;
   }
+  std::shared_ptr<ktxTexture2> owner(texture, KtxTextureDeleter{});
   // BasisU payloads carry no VkFormat; transcode them to plain RGBA8.
   const bool basisu = texture->vkFormat == VK_FORMAT_UNDEFINED;
   if (basisu) {
     result = ktxTexture2_TranscodeBasis(texture, KTX_TTF_RGBA32, 0);
     if (result != KTX_SUCCESS) {
       vkr::log::Error("KTX2 BasisU transcode failed for '{}' (libktx error {})", source_name,
-                       static_cast<int>(result));
-      ktxTexture_Destroy(ktxTexture(texture));
+                      static_cast<int>(result));
       return nullptr;
     }
   }
@@ -132,22 +122,23 @@ auto LoadKtx2(std::span<const std::byte> encoded, bool srgb_hint, const std::str
   const auto *level_data =
       reinterpret_cast<const std::byte *>(ktxTexture_GetData(ktxTexture(texture)));
   std::size_t offset = 0;
-  // Level payloads are stored contiguously from the level-0 pointer.
+  // Level payloads are stored contiguously from the level-0 pointer. Keep the
+  // libktx texture alive in `storage` and expose views instead of copying each
+  // level into separate vectors.
   for (ktx_uint32_t level = 0; level < mip_levels; ++level) {
     const std::size_t level_size = ktxTexture_GetImageSize(ktxTexture(texture), level);
     if (level_data == nullptr || level_size == 0) {
-      ktxTexture_Destroy(ktxTexture(texture));
       vkr::log::Error("KTX2 texture '{}' mip level {} is empty", source_name, level);
       return nullptr;
     }
-    data->levels.emplace_back(level_data + offset, level_data + offset + level_size);
+    data->levels.emplace_back(level_data + offset, level_size);
     offset += level_size;
   }
-  ktxTexture_Destroy(ktxTexture(texture));
   if (data->format == VK_FORMAT_UNDEFINED || data->levels.empty()) {
     vkr::log::Error("KTX2 texture '{}' has no usable Vulkan format", source_name);
     return nullptr;
   }
+  data->storage = std::move(owner);
   return data;
 }
 
@@ -169,7 +160,8 @@ auto LoadTextureData(std::span<const std::byte> encoded, bool srgb_hint,
     data->srgb = srgb_hint;
     data->compressed = false;
     data->format = srgb_hint ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-    data->levels.push_back(std::move(pixels));
+    data->owned_pixels = std::move(pixels);
+    data->levels.push_back(std::span<const std::byte>(data->owned_pixels));
     return data;
   }
   if (IsKtx2(encoded)) {
@@ -186,8 +178,8 @@ auto MakeProceduralEnvironment(std::uint32_t width, std::uint32_t height) -> Tex
   data.height = height;
   data.srgb = true;
   data.compressed = false;
-  std::vector<std::byte> &level =
-      data.levels.emplace_back(static_cast<std::size_t>(width) * height * 4U);
+  data.owned_pixels.resize(static_cast<std::size_t>(width) * height * 4U);
+  data.levels.push_back(std::span<const std::byte>(data.owned_pixels));
   constexpr float kPi = 3.14159265359F;
   const auto smoothstep = [](float edge0, float edge1, float x) -> float {
     const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0F, 1.0F);
@@ -219,7 +211,7 @@ auto MakeProceduralEnvironment(std::uint32_t width, std::uint32_t height) -> Tex
       const float azimuth =
           (width > 1 ? static_cast<float>(x) / static_cast<float>(width - 1) : 0.5F) * 2.0F * kPi;
       const float lobe = 0.7F + 0.3F * std::pow(0.5F + 0.5F * std::cos(azimuth - 0.7F), 2.0F);
-      std::byte *texel = &level[(static_cast<std::size_t>(y) * width + x) * 4U];
+      std::byte *texel = &data.owned_pixels[(static_cast<std::size_t>(y) * width + x) * 4U];
       for (int channel = 0; channel < 3; ++channel) {
         const float value =
             std::clamp((color[channel] + horizon[channel] * glow) * lobe, 0.0F, 1.0F);
@@ -232,12 +224,12 @@ auto MakeProceduralEnvironment(std::uint32_t width, std::uint32_t height) -> Tex
 }
 
 auto LoadTextureFile(const std::string &path, bool srgb_hint) -> std::unique_ptr<TextureData> {
-  const std::vector<std::byte> encoded = ReadFileBytes(path);
-  if (encoded.empty()) {
+  const auto mapping = MappedFile::Open(path);
+  if (!mapping || mapping->Bytes().empty()) {
     vkr::log::Error("failed to read texture file '{}'", path);
     return nullptr;
   }
-  return LoadTextureData(encoded, srgb_hint, path);
+  return LoadTextureData(mapping->Bytes(), srgb_hint, path);
 }
 
 }  // namespace vkr

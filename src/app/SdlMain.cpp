@@ -1,6 +1,11 @@
 #define SDL_MAIN_USE_CALLBACKS 1
 
-#include "app/Renderer.hpp"
+#include <optional>
+#include <utility>
+
+#include "app/Application.hpp"
+#include "app/Options.hpp"
+#include "core/Log.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -10,21 +15,21 @@ namespace {
 // Example executables preset a default scene through VKR_DEFAULT_MODEL_PATH
 // (see examples/vintage_car/CMakeLists.txt); the plain renderer executable
 // leaves it undefined and requires --model.
-auto CreateRenderer() -> vkr::Renderer * {
+auto ParseStartupOptions(int argc, char **argv) -> std::optional<vkr::Options> {
 #ifdef VKR_DEFAULT_MODEL_PATH
-  return new vkr::Renderer(VKR_DEFAULT_MODEL_PATH);
+  return vkr::ParseOptions(argc, argv, VKR_DEFAULT_MODEL_PATH);
 #else
-  return new vkr::Renderer();
+  return vkr::ParseOptions(argc, argv);
 #endif
 }
 
-auto ToSdlResult(vkr::Renderer::Result result) -> SDL_AppResult {
+auto ToSdlResult(vkr::Application::Result result) -> SDL_AppResult {
   switch (result) {
-    case vkr::Renderer::Result::kContinue:
+    case vkr::Application::Result::kContinue:
       return SDL_APP_CONTINUE;
-    case vkr::Renderer::Result::kSuccess:
+    case vkr::Application::Result::kSuccess:
       return SDL_APP_SUCCESS;
-    case vkr::Renderer::Result::kFailure:
+    case vkr::Application::Result::kFailure:
       return SDL_APP_FAILURE;
   }
   return SDL_APP_FAILURE;
@@ -38,13 +43,24 @@ auto SDL_AppInit(void **appstate, int argc, char **argv) -> SDL_AppResult {
   }
   *appstate = nullptr;
 
-  auto *app = CreateRenderer();
+  // SDL video lifecycle belongs to the SDL entry point; RenderContext assumes
+  // the video subsystem is initialized before creating the window/device.
+  if (!SDL_Init(SDL_INIT_VIDEO)) {
+    vkr::log::Error("SDL_Init(SDL_INIT_VIDEO) failed: {}", SDL_GetError());
+    return SDL_APP_FAILURE;
+  }
+
+  auto options = ParseStartupOptions(argc, argv);
+  if (!options.has_value()) {
+    return SDL_APP_FAILURE;
+  }
+  auto *app = new vkr::Application(std::move(*options));
   *appstate = app;
-  return ToSdlResult(app->Init(argc, argv));
+  return ToSdlResult(app->Init());
 }
 
 auto SDL_AppEvent(void *appstate, SDL_Event *event) -> SDL_AppResult {
-  auto *app = static_cast<vkr::Renderer *>(appstate);
+  auto *app = static_cast<vkr::Application *>(appstate);
   if (app == nullptr) {
     return SDL_APP_FAILURE;
   }
@@ -55,7 +71,7 @@ auto SDL_AppEvent(void *appstate, SDL_Event *event) -> SDL_AppResult {
 }
 
 auto SDL_AppIterate(void *appstate) -> SDL_AppResult {
-  auto *app = static_cast<vkr::Renderer *>(appstate);
+  auto *app = static_cast<vkr::Application *>(appstate);
   if (app == nullptr) {
     return SDL_APP_FAILURE;
   }
@@ -63,7 +79,7 @@ auto SDL_AppIterate(void *appstate) -> SDL_AppResult {
 }
 
 void SDL_AppQuit(void *appstate, SDL_AppResult result) {
-  auto *app = static_cast<vkr::Renderer *>(appstate);
+  auto *app = static_cast<vkr::Application *>(appstate);
   if (app == nullptr) {
     return;
   }

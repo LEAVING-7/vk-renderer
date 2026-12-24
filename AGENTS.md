@@ -9,11 +9,12 @@
 深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、Dear
 ImGui 调试 UI。
 
-- `vkr_renderer` 静态库（`src/app/Renderer.*`、`src/scene/GltfLoader.*`、
-  `src/scene/TextureLoader.*`、`src/platform/Screenshot.*` 等）是可复用的渲染器代码；
-  `src/app/SdlMain.cpp` 只定义
-  `SDL_MAIN_USE_CALLBACKS` 入口并把四个 SDL 回调转发给 `vkr::Renderer`，
-  SDL main 脚手架与渲染器实现完全隔离，不提供传统 `main()`。
+- `vkr_renderer` 静态库拆分职责：`RenderContext`（共享 SDL/Vulkan 设备、分配/上传器、
+  bindless 注册表与 material layout）、`SceneAssets`（外部模型读取 + GPU 上传：解析
+  glTF 并上传顶点/索引、纹理、材质 SSBO 与环境纹理）、`Renderer`（只使用外部提供的
+  SceneAssets 进行渲染）、`Application`（组合根，负责命令行/场景加载与拖放换模）。
+  `src/app/SdlMain.cpp` 只定义 `SDL_MAIN_USE_CALLBACKS` 入口并把四个 SDL 回调转发给
+  `vkr::Application`，SDL main 脚手架与渲染器实现完全隔离，不提供传统 `main()`。
 - 顶层 `vk_renderer` 是通用 glTF 查看器（`--model <path>` 必填，可用
   `--no-ui` 隐藏调试界面）；`examples/vintage_car` 调用同一渲染器库，通过
   `VKR_DEFAULT_MODEL_PATH` 编译定义预设 vintage-car 场景路径。
@@ -113,14 +114,14 @@ cmake/
   ThirdParty.cmake    子模块与第三方目标（vkwrap/SDL/ImGui/zlib/spng/KTX 等）
   SceneAssets.cmake   固定提交的场景资源下载与 SHA256 校验
 src/
-  app/                 SdlMain.cpp（SDL_MAIN_USE_CALLBACKS 入口）、Renderer.hpp/cpp（窗口/swapchain/帧循环）
+  app/                 SdlMain.cpp（SDL_MAIN_USE_CALLBACKS 入口）、Application.*（组合根/场景加载换模）、Options.*（启动选项与命令行解析）、RenderContext.*（共享 SDL/Vulkan 上下文与 bindless/material layout）、Renderer.*（只负责渲染，使用外部 SceneAssets）
   core/                AppState.hpp（UI 与渲染器共享状态）、Log.hpp（应用日志）、MathUtil.hpp、GpuCommon.hpp
   camera/              CameraController.hpp/cpp（轨道/FPS 相机、模式互转、场景取景）
   animation/           AnimationPlayer.hpp/cpp（glTF 动画采样与播放状态）
-  scene/               GltfLoader（cgltf 导入）、SceneGpu（GPU 场景上传）、TextureLoader（PNG/KTX2 解码）
+  scene/               GltfLoader（cgltf + mmap 导入）、SceneAssets（外部场景持有/GPU 上传/环境纹理）、SceneGpu（场景 GPU 资源）、TextureLoader（PNG/KTX2 解码，视图复用 libktx/解码缓冲）
   render/              PipelineSet（管线布局与全部管线变体）、BindlessResources（Set 2 注册表，槽位由 SlotPool 代数池管理）、ShaderLayout.hpp（UBO/SSBO/push 常量镜像）
   ui/                  DebugUi 上下文/后端 + 按窗口拆分的 DebugUi{Scene,Inspector,Animation,Debug,Perf}.cpp
-  platform/            Screenshot.hpp/cpp（VK_LAYER_LUNARG_screenshot 层配置）
+  platform/            FileMapping.hpp/cpp（只读 mmap：Win32/POSIX）、Screenshot.hpp/cpp（VK_LAYER_LUNARG_screenshot 层配置）
 shaders/
   gbuffer/lighting/tonemap/forward + instanced/indirect.vert  Deferred 管线着色器（编译期嵌入为 SPIR-V 头文件）
 examples/vintage_car/ 调用 vkr_renderer 渲染 vintage-car 场景的示例 exe（默认 extended 变体）
@@ -132,20 +133,32 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
 ## 实现要点
 
 - 入口：`SdlMain.cpp` 顶部定义 `SDL_MAIN_USE_CALLBACKS 1` 并包含 `SDL3/SDL_main.h`，由
-  SDL 提供 `main`/`WinMain` 包装并调用四个回调；`SDL_AppInit` 分配 `vkr::Renderer` 作为
-  `appstate`（示例通过 `VKR_DEFAULT_MODEL_PATH` 宏预设默认模型），
-  `SDL_AppEvent` / `SDL_AppIterate` 转发到 `Renderer::HandleEvent` / `Renderer::Iterate`
-  并把 `Renderer::Result` 映射为 `SDL_AppResult`，`SDL_AppQuit` 调用 `Renderer::Shutdown` 并释放。
-  `Renderer.hpp` 不包含 SDL 头文件（仅前向声明 `SDL_Window` / `SDL_Event`），`Renderer.cpp` 负责
-  实际窗口、Vulkan 与帧循环逻辑。
+  SDL 提供 `main`/`WinMain` 包装并调用四个回调；`SDL_AppInit` 先调用
+  `SDL_Init(SDL_INIT_VIDEO)`（SDL 视频子系统生命周期归 SDL 入口所有，`RenderContext`
+  假设视频已初始化），再分配 `vkr::Application` 作为
+  `appstate`（示例通过 `VKR_DEFAULT_MODEL_PATH` 宏预设默认模型），回调转发到
+  `Application::HandleEvent` / `Application::Iterate`，`SDL_AppQuit` 调用
+  `Application::Shutdown` 并释放。`Application` 先初始化 `RenderContext`，在外部解析并
+  上传 `SceneAssets`，再创建 `Renderer` 并调用 `Renderer::Init(*scene_)`；拖放换模也由
+  `Application` 解析新场景、等待设备空闲、销毁旧 `SceneAssets`、清空 bindless、上传新场景后
+  再调用 `Renderer::SetScene`。`Renderer` 不再读取模型文件、解码纹理或上传材质/顶点。
+- 命令行解析独立在 `src/app/Options.hpp/cpp`：`ParseOptions(argc, argv, default_model_path)`
+  解析全部启动参数为纯数据 `Options`（模型路径、帧数、UI/相机/调试/阴影/绘制模式、动画
+  起始时间、截图配置与 `--capture`）；示例通过 `VKR_DEFAULT_MODEL_PATH` 提供默认模型路径；
+  参数缺失/非法/未知时用 `vkr::log::Error` 报错并打印 usage 后返回 `std::nullopt`。
+  `SdlMain.cpp` 只负责调用解析器并把 `Options` 交给 `Application`；`Application` 驱动
+  `RenderContext`/`SceneAssets`/`Renderer` 生命周期。
 - 窗口/表面：`SDL_CreateWindow(..., SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE)` 创建窗口，
   `SDL_Vulkan_GetInstanceExtensions` 取得所需实例扩展，
   `SDL_Vulkan_CreateSurface` 创建 `VkSurfaceKHR`，`SDL_Vulkan_DestroySurface` 在销毁
   窗口前释放表面。
-- `vkr::Renderer` 析构顺序（`Shutdown`）：等待设备空闲 → ImGui 后端 → 材质/纹理/UBO →
-  管线/布局/描述符池 → 深度图 → 命令池 → `FrameSync` → `Uploader`/`Allocator` →
-  swapchain → surface → device → instance → `SDL_DestroyWindow`；`Shutdown` 幂等，
-  `SDL_AppQuit` 与析构函数都可安全调用。
+- 资源所有权与析构：`Application::Shutdown` 顺序为 `Renderer::Shutdown`（等待设备空闲 →
+  ImGui 后端 → 每帧描述符/目标/管线 → swapchain）→ `SceneAssets::Shutdown`（等待空闲 →
+  注销环境/纹理 → `SceneGpu::Shutdown` 释放纹理/顶点索引/材质池与集合）→
+  `RenderContext::Shutdown`（bindless、material layout、uploader、allocator、surface、device、
+  instance、窗口）。各 `Shutdown` 幂等，`SDL_AppQuit` 与析构函数都可安全调用。
+  `RenderContext` 持有持久 bindless 布局/集合与 material layout（跨换模重用管线）；
+  `SceneGpu` 的材质描述符集合使用自己的小 pool，换模只需重建 Renderer 的 frame/pass 描述符池。
 - 动态渲染（无 `VkRenderPass` / `VkFramebuffer`）：`swapchain.Image()` / `ImageView()`
   作为颜色附件、`D32_SFLOAT` 深度图作为深度附件（均在 `VK_IMAGE_LAYOUT_GENERAL` 约定下），
   ImGui 在同一命令缓冲的第二段仅颜色附件（`LOAD`）中绘制。
@@ -185,10 +198,22 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   `SDL_GetWindowDisplayScale` 按内容缩放比执行 `ScaleAllSizes` 比值缩放并设置
   `FontScaleDpi`；`RenderFrame` 每帧轮询该缩放（跨显示器移动/系统缩放变更自动跟随）。
   该组 API 跨平台（Windows/Android 均有），不要改用 Win32 专有 DPI 接口。
+- 场景导入：`GltfLoader` 用 cgltf 自定义文件回调 + `MappedFile`（Win32/POSIX mmap）读取
+  glTF/GLB/外部 buffer，整个加载期以 `MappingPool` 持有映射；图像 `GltfImage::encoded` 是
+  指向映射的 `span`（base64 等非映射源才回退为 owned bytes），不再复制图像字节。`TextureData`
+  的 `levels` 也是视图：PNG 解码/程序化环境指向 `owned_pixels`，KTX2 指向由 `storage` 保持
+  存活的 libktx 对象，不再逐层拷贝或拼接 `concat`。
 - 纹理导入（`TextureLoader`）：嵌入式（bufferView）与外链图片字节统一解码——PNG 经
   libspng 解为 RGBA8 后在 GPU 生成 mip 链；KTX2 经 libktx 读取，未压缩/块压缩格式保留
   文件 VkFormat 与全部 mip 层直传，BasisU 转码为 RGBA8。sRGB 标记由材质槽位决定
   （base/emissive 为 sRGB，metalrough/normal 为线性）。缺失/失败的纹理回退为实色 dummy。
+- 上传路径（`SceneGpu`/`SceneAssets`，由外部 `SceneAssets::Upload` 驱动）：单层 mip0 优先走
+  `vkw::UploadImageDataHostCopy`（`vkCopyMemoryToImage`，要求设备支持且图像带
+  `VK_IMAGE_USAGE_HOST_TRANSFER_BIT`，不可用时回退 `Uploader::UploadImageData`），随后 GPU
+  `GenerateMipmaps`；多层 KTX2 仍用 staging 但按 offset 直接写入、不构造 `concat`；顶点/索引
+  仍走 `Uploader::UploadBuffer`。材质 SSBO（`HostBufferDesc` CPU_ONLY 映射内存）直接写到
+  `Mapped()` 指针后 `Flush()`，无 `material_data` 临时 vector；材质 descriptor set 从
+  `SceneGpu` 自己的小 pool 分配。程序化环境纹理与环境注册也由 `SceneAssets::Upload` 完成。
 - 渲染为 Deferred：阴影通道后，不透明（含 alpha-test）几何写 GBuffer（RGB16F 的
   基色/金属度、法线/粗糙度、发射/clearcoat 与 R32_UINT 材质索引附件 + D32 深度），
   全屏光照通道读 GBuffer 与材质 SSBO 计算线性 HDR，BLEND 材质再以独立前向管线混入
