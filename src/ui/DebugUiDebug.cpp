@@ -23,7 +23,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   // auto-sized window.
   std::string model_name = "<none>";
   if (context.scene != nullptr) {
-    const std::string &path = context.scene->source_path;
+    const std::string &path = context.scene->SourcePath();
     const std::size_t slash = path.find_last_of("/\\");
     model_name = slash == std::string::npos ? path : path.substr(slash + 1);
   }
@@ -41,18 +41,18 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::PlotLines("frame ms", frame_history_, static_cast<int>(frame_history_count_),
                    static_cast<int>(graph_offset), nullptr, 0.0F, graph_max, ImVec2(0.0F, 60.0F));
   if (context.scene != nullptr) {
+    const ModelData &model = context.scene->Model();
     std::size_t primitive_count = 0;
-    for (const GltfMesh &mesh : context.scene->meshes) {
+    for (const Mesh &mesh : model.meshes) {
       primitive_count += mesh.primitives.size();
     }
-    ImGui::Text("nodes: %zu  meshes: %zu  primitives: %zu", context.scene->nodes.size(),
-                context.scene->meshes.size(), primitive_count);
-    ImGui::Text("materials: %zu  textures: %zu", context.scene->materials.size(),
-                context.scene->textures.size());
-    ImGui::Text("vertices: %zu  triangles: %u (draw calls: %u)", context.scene->vertices.size(),
+    ImGui::Text("nodes: %zu  meshes: %zu  primitives: %zu", context.scene->NodeCount(),
+                model.meshes.size(), primitive_count);
+    ImGui::Text("materials: %zu  textures: %zu", model.materials.size(), model.textures.size());
+    ImGui::Text("vertices: %zu  triangles: %u (draw calls: %u)", model.vertices.size(),
                 stats.triangles, stats.draw_calls);
-    if (context.scene->skipped_primitives > 0) {
-      ImGui::Text("skipped primitives: %u", context.scene->skipped_primitives);
+    if (model.skipped_primitives > 0) {
+      ImGui::Text("skipped primitives: %u", model.skipped_primitives);
     }
   }
   ImGui::Separator();
@@ -116,14 +116,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::Separator();
   ImGui::TextUnformatted("Rendering");
   RenderSettings &settings = *context.settings;
-  ImGui::Checkbox("Shadows", &settings.shadow_enabled);
-  if (ImGui::RadioButton("Draw: indirect", settings.indirect_draw)) {
-    settings.indirect_draw = true;
-  }
-  ImGui::SameLine();
-  if (ImGui::RadioButton("Draw: instanced", !settings.indirect_draw)) {
-    settings.indirect_draw = false;
-  }
+  ImGui::Checkbox("Shadows (CSM)", &settings.shadow_enabled);
   if (ImGui::Button("Capture screenshot (PPM)")) {
     settings.capture_screenshot = true;
   }
@@ -136,7 +129,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     ImGui::TextUnformatted("wireframe: pipeline creation failed");
   }
   static constexpr const char *kDebugViewNames[] = {"Lit (PBR)", "Base color", "World normals",
-                                                    "Metallic",  "Roughness",  "UV checker"};
+                                                    "Metallic",  "Roughness",  "Checker"};
   ImGui::SetNextItemWidth(190.0F);
   ImGui::Combo("Debug view", &settings.debug_mode, kDebugViewNames, IM_ARRAYSIZE(kDebugViewNames));
   ImGui::SetNextItemWidth(190.0F);

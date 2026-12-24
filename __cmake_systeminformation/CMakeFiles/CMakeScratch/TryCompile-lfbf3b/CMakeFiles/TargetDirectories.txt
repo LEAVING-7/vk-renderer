@@ -1,0 +1,2 @@
+D:/workspace/cpp/vk-renderer/__cmake_systeminformation/CMakeFiles/CMakeScratch/TryCompile-lfbf3b/CMakeFiles/cmTC_1c640.dir
+D:/workspace/cpp/vk-renderer/__cmake_systeminformation/CMakeFiles/CMakeScratch/TryCompile-lfbf3b/CMakeFiles/ALL_BUILD.dir

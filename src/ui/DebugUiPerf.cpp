@@ -23,6 +23,7 @@ void DebugUi::BuildPerfWindow(const UiContext &context) {
   };
   row("Shadow", timings->shadow_ms);
   row("GBuffer", timings->gbuffer_ms);
+  row("AO", timings->ao_ms);
   row("Lighting", timings->lighting_ms);
   row("Transparency", timings->transparency_ms);
   row("Tonemap", timings->tonemap_ms);

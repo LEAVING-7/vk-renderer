@@ -1,0 +1,86 @@
+#include "gpu/MaterialTable.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+#include "core/GpuCommon.hpp"
+#include "core/Log.hpp"
+
+namespace vkr {
+
+MaterialTable::~MaterialTable() { Shutdown(); }
+
+auto MaterialTable::Init(vkw::Allocator &allocator) -> bool {
+  Shutdown();
+  const VkDeviceSize bytes =
+      static_cast<VkDeviceSize>(kMaxMaterials) * static_cast<VkDeviceSize>(sizeof(MaterialData));
+  buffer_ = allocator.CreateBuffer(HostBufferDesc(
+      bytes, VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
+  if (!buffer_ || buffer_.Mapped() == nullptr || buffer_.Address() == 0) {
+    vkr::log::Error("failed to create global material table buffer");
+    Shutdown();
+    return false;
+  }
+  address_ = static_cast<std::uint64_t>(buffer_.Address());
+  free_ranges_ = {Range{.begin = 0, .end = kMaxMaterials}};
+  return true;
+}
+
+void MaterialTable::Shutdown() {
+  buffer_.Reset();
+  address_ = 0;
+  free_ranges_.clear();
+}
+
+auto MaterialTable::Allocate(std::uint32_t count) -> std::uint32_t {
+  if (count == 0) {
+    return 0;
+  }
+  for (std::size_t i = 0; i < free_ranges_.size(); ++i) {
+    Range &range = free_ranges_[i];
+    if (range.end - range.begin >= count) {
+      const std::uint32_t base = range.begin;
+      range.begin += count;
+      if (range.begin == range.end) {
+        free_ranges_.erase(free_ranges_.begin() + static_cast<std::ptrdiff_t>(i));
+      }
+      return base;
+    }
+  }
+  return UINT32_MAX;
+}
+
+auto MaterialTable::Write(std::uint32_t base, std::span<const MaterialData> entries) -> bool {
+  if (!buffer_ || buffer_.Mapped() == nullptr || base + entries.size() > kMaxMaterials) {
+    return false;
+  }
+  if (entries.empty()) {
+    return true;
+  }
+  auto *mapped = static_cast<std::byte *>(buffer_.Mapped());
+  std::memcpy(mapped + static_cast<std::size_t>(base) * sizeof(MaterialData), entries.data(),
+              entries.size_bytes());
+  return buffer_.Flush();
+}
+
+void MaterialTable::Release(std::uint32_t base, std::uint32_t count) {
+  if (count == 0) {
+    return;
+  }
+  Range released{.begin = base, .end = base + count};
+  auto it = std::lower_bound(
+      free_ranges_.begin(), free_ranges_.end(), released.begin,
+      [](const Range &range, std::uint32_t value) -> bool { return range.begin < value; });
+  free_ranges_.insert(it, released);
+  // Coalesce adjacent free ranges.
+  for (std::size_t i = 1; i < free_ranges_.size();) {
+    if (free_ranges_[i - 1].end == free_ranges_[i].begin) {
+      free_ranges_[i - 1].end = free_ranges_[i].end;
+      free_ranges_.erase(free_ranges_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
+}  // namespace vkr

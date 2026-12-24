@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cstddef>
-#include <cstring>
 
 #include "ui/DebugUi.hpp"
 
@@ -16,16 +15,15 @@ void DebugUi::BuildAnimationWindow(const UiContext &context) {
     return;
   }
   AnimationState &animation = *context.animation;
-  if (context.scene == nullptr || context.scene->animations.empty()) {
+  if (context.scene == nullptr || context.scene->Model().animations.empty()) {
     ImGui::TextUnformatted("No animations in this scene.");
     ImGui::End();
     return;
   }
+  const auto &animations = context.scene->Model().animations;
   const char *current_name = "<none>";
-  if (animation.current >= 0
-      && static_cast<std::size_t>(animation.current) < context.scene->animations.size()) {
-    const std::string &name =
-        context.scene->animations[static_cast<std::size_t>(animation.current)].name;
+  if (animation.current >= 0 && static_cast<std::size_t>(animation.current) < animations.size()) {
+    const std::string &name = animations[static_cast<std::size_t>(animation.current)].name;
     current_name = name.empty() ? "<unnamed>" : name.c_str();
   }
   if (ImGui::BeginCombo("Animation", current_name)) {
@@ -33,8 +31,8 @@ void DebugUi::BuildAnimationWindow(const UiContext &context) {
       animation.current = -1;
       animation.playing = false;
     }
-    for (std::size_t i = 0; i < context.scene->animations.size(); ++i) {
-      const GltfAnimation &entry = context.scene->animations[i];
+    for (std::size_t i = 0; i < animations.size(); ++i) {
+      const Animation &entry = animations[i];
       const char *label = entry.name.empty() ? "<unnamed>" : entry.name.c_str();
       if (ImGui::Selectable(label, animation.current == static_cast<std::int32_t>(i))) {
         animation.current = static_cast<std::int32_t>(i);
@@ -44,10 +42,8 @@ void DebugUi::BuildAnimationWindow(const UiContext &context) {
     }
     ImGui::EndCombo();
   }
-  if (animation.current >= 0
-      && static_cast<std::size_t>(animation.current) < context.scene->animations.size()) {
-    const GltfAnimation &selected =
-        context.scene->animations[static_cast<std::size_t>(animation.current)];
+  if (animation.current >= 0 && static_cast<std::size_t>(animation.current) < animations.size()) {
+    const Animation &selected = animations[static_cast<std::size_t>(animation.current)];
     if (ImGui::Button(animation.playing ? "Pause" : "Play")) {
       if (!animation.playing && animation.time >= selected.duration) {
         animation.time = 0.0F;
@@ -63,12 +59,8 @@ void DebugUi::BuildAnimationWindow(const UiContext &context) {
   } else {
     ImGui::TextUnformatted("Select an animation to play or scrub.");
   }
-  if (ImGui::Button("Reset pose")) {
-    for (GltfSceneNode &node : context.scene->nodes) {
-      std::memcpy(node.translation, node.initial_translation, sizeof(node.translation));
-      std::memcpy(node.rotation, node.initial_rotation, sizeof(node.rotation));
-      std::memcpy(node.scale, node.initial_scale, sizeof(node.scale));
-    }
+  if (ImGui::Button("Reset pose") && context.scene != nullptr) {
+    context.scene->ResetPose();
     animation.current = -1;
     animation.playing = false;
     animation.time = 0.0F;

@@ -32,7 +32,6 @@ void PrintUsage() {
                "  --no-shadows                    disable directional shadows\n"
                "  --anim-time <sec>               initial animation time\n"
                "  --capture                       capture one UI screenshot on the first frame\n"
-               "  --draw-mode <indirect|instanced> scene draw path\n"
                "  --screenshot <frames>           Vulkan screenshot layer frame list\n"
                "  --screenshot-dir <dir>          Vulkan screenshot layer output directory\n"
                "  --screenshot-format <fmt>       Vulkan screenshot layer color format\n");
@@ -114,18 +113,6 @@ auto ParseOptions(int argc, char **argv, std::string_view default_model_path)
         return fail("missing value for --screenshot-format");
       }
       options.screenshot.format = value;
-    } else if (arg == "--draw-mode") {
-      const char *value = read_value();
-      if (value == nullptr) {
-        return fail("missing value for --draw-mode");
-      }
-      if (std::string_view(value) == "indirect") {
-        options.indirect_draw = true;
-      } else if (std::string_view(value) == "instanced") {
-        options.indirect_draw = false;
-      } else {
-        return fail("invalid value for --draw-mode (expected indirect or instanced)");
-      }
     } else {
       vkr::log::Error("unknown argument '{}'", arg);
       PrintUsage();

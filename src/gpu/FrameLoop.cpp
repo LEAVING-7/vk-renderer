@@ -1,0 +1,161 @@
+#include "gpu/FrameLoop.hpp"
+
+#include <array>
+
+#include "core/Log.hpp"
+#include "vkw/Common.hpp"
+
+#include <volk.h>
+
+namespace vkr {
+
+FrameLoop::~FrameLoop() { Shutdown(); }
+
+auto FrameLoop::Init(const vkw::Device &device, VkSurfaceKHR surface, VkExtent2D extent, bool vsync)
+    -> bool {
+  Shutdown();
+  if (swapchain_.Init(device, device.GraphicsQueue(), surface, extent, vsync, kMaxFramesInFlight)
+      != VK_SUCCESS) {
+    return false;
+  }
+  if (frame_sync_.Init(device, kMaxFramesInFlight) != VK_SUCCESS) {
+    return false;
+  }
+  if (!EnsureCommandResources(device, kMaxFramesInFlight)) {
+    return false;
+  }
+  last_submitted_ = 0;
+  recreated_ = false;
+  return true;
+}
+
+void FrameLoop::Shutdown() {
+  command_buffers_.clear();
+  pools_.clear();
+  frame_sync_.Shutdown();
+  swapchain_.Shutdown();
+  last_submitted_ = 0;
+  recreated_ = false;
+}
+
+auto FrameLoop::EnsureCommandResources(const vkw::Device &device, std::uint32_t count) -> bool {
+  const auto queue_family = device.GraphicsQueue().family_index;
+  while (pools_.size() < count) {
+    pools_.emplace_back();
+    if (pools_.back().Init(device, queue_family) != VK_SUCCESS) {
+      return false;
+    }
+    const VkCommandBuffer cmd = pools_.back().Allocate();
+    if (cmd == VK_NULL_HANDLE) {
+      return false;
+    }
+    command_buffers_.push_back(cmd);
+  }
+  return true;
+}
+
+auto FrameLoop::EnsureSwapchain(const vkw::Device &device, VkSurfaceKHR surface, VkExtent2D extent,
+                                bool vsync, bool &recreated) -> bool {
+  recreated_ = false;
+  recreated = false;
+  const bool needed = swapchain_.NeedRebuild() || !swapchain_
+                      || extent.width != swapchain_.Extent().width
+                      || extent.height != swapchain_.Extent().height || vsync != swapchain_.VSync();
+  if (!needed) {
+    return true;
+  }
+  // Swapchain::Recreate waits for the queue to go idle; FrameSync is kept so
+  // timeline values continue monotonically across resize.
+  if (swapchain_.Recreate(extent, vsync) != VK_SUCCESS) {
+    vkr::log::Error("failed to recreate swapchain");
+    return false;
+  }
+  if (!EnsureCommandResources(device, swapchain_.FramesInFlight())) {
+    return false;
+  }
+  recreated_ = true;
+  recreated = true;
+  (void)surface;
+  return true;
+}
+
+auto FrameLoop::BeginFrame(const vkw::Device &device, FrameContext &out) -> FrameBeginResult {
+  const std::uint32_t slot = swapchain_.FrameResourceIndex();
+  if (slot >= command_buffers_.size()) {
+    vkr::log::Error("frame slot {} has no command buffer", slot);
+    return FrameBeginResult::kFailure;
+  }
+  const std::uint64_t value = frame_sync_.BeginFrame(slot);
+  if (value == 0) {
+    return FrameBeginResult::kFailure;
+  }
+  const VkResult acquire = swapchain_.AcquireNextImage();
+  if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
+    swapchain_.RequestRebuild();
+    return FrameBeginResult::kSkip;
+  }
+  if (acquire == VK_SUBOPTIMAL_KHR) {
+    swapchain_.RequestRebuild();
+  } else if (acquire != VK_SUCCESS) {
+    vkr::log::Error("acquire next image failed ({})", vkw::VkResultName(acquire));
+    return FrameBeginResult::kFailure;
+  }
+  out.slot = slot;
+  out.timeline_value = value;
+  out.cmd = command_buffers_[slot];
+  (void)device;
+  return FrameBeginResult::kOk;
+}
+
+auto FrameLoop::EndFrame(const vkw::Device &device, const FrameContext &frame)
+    -> FramePresentResult {
+  const VkSemaphoreSubmitInfo wait_info{
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = swapchain_.AcquireSemaphore(),
+      .stageMask = vkw::stage::kColorAttachmentOutput,
+  };
+  const VkSemaphoreSubmitInfo render_done_info{
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = swapchain_.PresentSemaphore(),
+      .stageMask = vkw::stage::kAllCommands,
+  };
+  const VkCommandBufferSubmitInfo cmd_info{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+      .commandBuffer = frame.cmd,
+  };
+  if (frame_sync_.Submit(frame.slot, frame.timeline_value, device.GraphicsQueue(),
+                         std::span(&wait_info, 1), std::span(&cmd_info, 1),
+                         std::span(&render_done_info, 1))
+      != VK_SUCCESS) {
+    return FramePresentResult::kFailure;
+  }
+  last_submitted_ = frame.timeline_value;
+  const VkResult present = swapchain_.Present();
+  if (present == VK_ERROR_OUT_OF_DATE_KHR) {
+    swapchain_.RequestRebuild();
+    return FramePresentResult::kOutOfDate;
+  }
+  if (present == VK_SUBOPTIMAL_KHR) {
+    swapchain_.RequestRebuild();
+    return FramePresentResult::kSuboptimal;
+  }
+  if (present != VK_SUCCESS) {
+    vkr::log::Error("present failed ({})", vkw::VkResultName(present));
+    return FramePresentResult::kFailure;
+  }
+  return FramePresentResult::kPresented;
+}
+
+auto FrameLoop::CompletedTimelineValue(const vkw::Device &device) const -> std::uint64_t {
+  const VkSemaphore timeline = frame_sync_.Timeline();
+  if (timeline == VK_NULL_HANDLE || !device) {
+    return 0;
+  }
+  std::uint64_t value = 0;
+  if (device->vkGetSemaphoreCounterValue(device.Handle(), timeline, &value) != VK_SUCCESS) {
+    return 0;
+  }
+  return value;
+}
+
+}  // namespace vkr

@@ -56,7 +56,13 @@ auto SDL_AppInit(void **appstate, int argc, char **argv) -> SDL_AppResult {
   }
   auto *app = new vkr::Application(std::move(*options));
   *appstate = app;
-  return ToSdlResult(app->Init());
+  const SDL_AppResult init_result = ToSdlResult(app->Init());
+  if (init_result == SDL_APP_FAILURE) {
+    app->Shutdown(false);
+    delete app;
+    *appstate = nullptr;
+  }
+  return init_result;
 }
 
 auto SDL_AppEvent(void *appstate, SDL_Event *event) -> SDL_AppResult {

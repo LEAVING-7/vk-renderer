@@ -8,21 +8,23 @@
 
 namespace vkr {
 
-// Depth format shared by the GBuffer depth attachment and the shadow map.
+// Depth format shared by the GBuffer depth attachment and shadow cascades.
 inline constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-// Shadow map resolution; must match the PCF texel setup in the lighting and
-// forward-transparent fragment shaders.
+// Cascaded directional shadow map: 3 array layers, one per cascade.
+inline constexpr std::uint32_t kShadowCascadeCount = 3;
 inline constexpr std::uint32_t kShadowMapSize = 2048;
 
-// Deferred framebuffer formats (set 1 pass resources). The three float
-// attachments carry albedo/metallic, normal/roughness and
-// emissive/clearcoat; the uint attachment carries the material index the
-// lighting pass uses to fetch the rest of the material from the SSBO.
-inline constexpr VkFormat kGBufferFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-inline constexpr VkFormat kGBufferMaterialIdFormat = VK_FORMAT_R32_UINT;
+// Compact deferred GBuffer (20 bytes per pixel + depth):
+//   RT0 R8G8B8A8_SRGB    base color rgb, material AO
+//   RT1 A2B10G10R10_UNORM oct normal xy, roughness, 2-bit material flags
+//   RT2 R8G8B8A8_UNORM   metallic, clearcoat, clearcoat roughness, scalar F0
+//   RT3 B10G11R11_UFLOAT emissive rgb
+inline constexpr VkFormat kGBufferAlbedoFormat = VK_FORMAT_R8G8B8A8_SRGB;
+inline constexpr VkFormat kGBufferNormalFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+inline constexpr VkFormat kGBufferSurfaceFormat = VK_FORMAT_R8G8B8A8_UNORM;
+inline constexpr VkFormat kGBufferEmissiveFormat = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 inline constexpr std::uint32_t kGBufferCount = 4;
-// Linear HDR radiance accumulated by the lighting + transparent passes and
-// tonemapped to the swapchain by the final pass.
+// Linear HDR radiance accumulated by lighting + transparent passes.
 inline constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 // Host-visible buffer description for staging and uniform data (persistently

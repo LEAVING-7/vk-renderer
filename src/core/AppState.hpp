@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "scene/Light.hpp"
+
 namespace vkr {
 
 enum class CameraMode : std::uint8_t { kOrbit, kFps };
@@ -31,23 +33,15 @@ struct CameraState {
   float zfar = 500.0F;
 };
 
-struct LightingState {
-  float azimuth_deg = 40.0F;
-  float elevation_deg = 55.0F;
-  float intensity = 5.0F;
-  float exposure = 1.2F;
-  float env_intensity = 0.8F;  // multiplier for the procedural environment IBL
-};
-
-// Playback state for glTF node animations (owned by the renderer, edited by
-// the Animation window). The renderer samples the selected animation every
-// frame and writes poses into the scene nodes' local TRS.
+// Playback state for glTF node animations (owned by the application, edited
+// by the Animation window). The AnimationPlayer samples the selected
+// animation every frame and writes poses into the Scene local transforms.
 struct AnimationState {
   bool playing = false;
   bool loop = true;
   float time = 0.0F;
   float speed = 1.0F;
-  std::int32_t current = -1;  // index into GltfScene::animations, -1 = none
+  std::int32_t current = -1;  // index into ModelData::animations, -1 = none
 };
 
 struct RenderSettings {
@@ -62,10 +56,6 @@ struct RenderSettings {
   // Turntable: slowly orbits the camera azimuth in Orbit mode.
   bool auto_rotate = false;
   float rotate_speed = 30.0F;  // degrees per second
-  // Scene draw mode: true = indirect multi-draw with instance data in an
-  // SSBO (gl_DrawID-indexed), false = direct instanced draws with instance
-  // data as vertex-input attributes. Runtime-switchable for comparison.
-  bool indirect_draw = true;
 };
 
 // Read-only per-frame statistics snapshot handed to the UI.
@@ -84,6 +74,7 @@ struct PassTimings {
   bool valid = false;
   float shadow_ms = 0.0F;
   float gbuffer_ms = 0.0F;
+  float ao_ms = 0.0F;
   float lighting_ms = 0.0F;
   float transparency_ms = 0.0F;
   float tonemap_ms = 0.0F;

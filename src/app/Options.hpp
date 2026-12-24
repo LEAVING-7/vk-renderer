@@ -22,7 +22,6 @@ struct Options {
   bool shadow_enabled = true;
   std::optional<float> animation_time;
   bool capture_screenshot = false;
-  bool indirect_draw = true;
 };
 
 // Parses argv into startup options. `default_model_path` is used when

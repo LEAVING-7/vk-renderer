@@ -1,10 +1,10 @@
 #include "ui/DebugUi.hpp"
-#include "core/Log.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstring>
 
+#include "core/Log.hpp"
 #include "vkw/Common.hpp"
 #include "vkw/DebugUtils.hpp"
 
@@ -152,9 +152,11 @@ auto DebugUi::DrawData() -> ImDrawData * { return ImGui::GetDrawData(); }
 
 void DebugUi::SelectNode(const UiContext &context, std::int32_t node_index) {
   selected_node_ = node_index;
-  std::strncpy(inspector_name_,
-               context.scene->nodes[static_cast<std::size_t>(node_index)].name.c_str(),
-               sizeof(inspector_name_) - 1);
+  const auto &names = context.scene->Nodes().names;
+  const char *name = node_index >= 0 && static_cast<std::size_t>(node_index) < names.size()
+                         ? names[static_cast<std::size_t>(node_index)].c_str()
+                         : "";
+  std::strncpy(inspector_name_, name, sizeof(inspector_name_) - 1);
   inspector_name_[sizeof(inspector_name_) - 1] = '\0';
 }
 

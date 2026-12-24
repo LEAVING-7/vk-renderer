@@ -4,7 +4,7 @@
 #include <functional>
 
 #include "core/AppState.hpp"
-#include "scene/GltfLoader.hpp"
+#include "scene/Scene.hpp"
 #include "vkw/Device.hpp"
 #include "vkw/Instance.hpp"
 
@@ -20,7 +20,7 @@ namespace vkr {
 // references) keep the struct easy to fill per frame; fields the UI edits
 // are written through immediately.
 struct UiContext {
-  GltfScene *scene = nullptr;
+  Scene *scene = nullptr;
   CameraState *camera = nullptr;
   LightingState *lighting = nullptr;
   RenderSettings *settings = nullptr;
@@ -28,21 +28,19 @@ struct UiContext {
   const FrameStats *stats = nullptr;
   const PassTimings *pass_timings = nullptr;
   bool wireframe_available = false;
-  // Invoked by the debug window's reset-view button (owned by the renderer).
+  // Invoked by the debug window's reset-view button (owned by the app).
   std::function<void()> on_reset_view;
   // Invoked by the frame-model button; fits the orbit camera to the scene.
   std::function<void()> on_frame_model;
-  // Invoked when the user picks a camera mode in the UI; the renderer
-  // converts the camera state so the view is preserved across the switch.
+  // Invoked when the user picks a camera mode in the UI; the app converts
+  // the camera state so the view is preserved across the switch.
   std::function<void(CameraMode)> on_set_camera_mode;
 };
 
 // Dear ImGui debug overlay, fully separated from the renderer: it owns the
 // ImGui context/backends, the scene-tree selection, and all widget code. The
-// renderer only forwards SDL events, polls the display scale, calls
-// BeginFrame/Build/EndFrame around its own recording, and submits the draw
-// data with ImGui_ImplVulkan_RenderDrawData. Porting the UI to another
-// windowing layer only touches this class.
+// application forwards SDL events, polls the display scale, calls
+// BeginFrame/Build/EndFrame and hands the resulting draw data to Renderer.
 class DebugUi final {
  public:
   DebugUi() = default;

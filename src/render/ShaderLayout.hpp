@@ -4,50 +4,61 @@
 #include <cstdint>
 
 #include "core/MathUtil.hpp"
+#include "gpu/MaterialTable.hpp"
 
 #include <glm/glm.hpp>
 
 namespace vkr {
 
-// Descriptor binding layout shared by every pipeline (see AGENTS.md):
-//   set 0  Frame resources   Camera UBO / Frame Data / Lighting Data
-//   set 1  Pass resources    GBuffer[] / depth / shadow map / HDR target
-//   set 2  Bindless          sampled images / storage images /
-//                            storage buffers / samplers (all arrays)
-//   set 3  Material data     material SSBO (runtime array)
-//
-// The structs below mirror the std140/std430 blocks in the shaders.
+// Descriptor layout shared by every pipeline:
+//   set 0  Frame resources   Camera UBO / Frame Data / Lighting Data (per slot)
+//   set 1  Pass resources    push descriptors: GBuffer / depth / shadow / HDR
+//   set 2  Bindless          sampled 2D + cube images / samplers (arrays)
+// Material data lives in a global SSBO addressed through buffer device
+// addresses stored in FrameData; there is no set 3.
 
-// Set 0, binding 0: per-frame camera uniforms.
 struct CameraUbo {
   float view_proj[16] = {};
   float inv_view_proj[16] = {};
+  float view[16] = {};
   float camera_pos[4] = {};
   float proj_params[4] = {};  // near, far, unused, unused
 };
 
-// Set 0, binding 1: per-frame miscellaneous data.
+static_assert(sizeof(CameraUbo) == 224);
+
 struct FrameData {
-  float viewport_size[4] = {};  // width, height, 1/width, 1/height
-  float misc[4] = {};           // time, frame index, debug mode, exposure
-  float clear_color[4] = {};
-  std::uint32_t env_indices[4] = {};  // env texture/sampler bindless indices, unused, unused
+  float viewport_size[4] = {};         // width, height, 1/width, 1/height
+  float misc[4] = {};                  // time, frame index, debug mode, exposure
+  float clear_color[4] = {};           // linear clear color
+  std::uint32_t env_indices[4] = {};   // prefiltered cube/sampler, irradiance cube/sampler
+  std::uint32_t env2_indices[4] = {};  // DFG LUT image/sampler, unused, unused
+  std::uint64_t material_table = 0;    // global material table device address
+  std::uint64_t instance_table = 0;    // frame slot instance buffer device address
 };
 
-// Set 0, binding 2: directional light + shadow + environment settings.
+static_assert(sizeof(FrameData) == 96);
+static_assert(offsetof(FrameData, env2_indices) == 64);
+static_assert(offsetof(FrameData, material_table) == 80);
+static_assert(offsetof(FrameData, instance_table) == 88);
+
 struct LightingData {
   float light_dir[4] = {};
   float light_color[4] = {};
-  float light_view_proj[16] = {};
-  float shadow_params[4] = {};  // enabled, texel world size, map size, unused
-  float env_params[4] = {};     // x: environment IBL intensity
+  float light_view_proj[3][16] = {};
+  float shadow_params[4] = {};   // enabled, unused, map size, cascade count
+  float cascade_splits[4] = {};  // far view-space depth for cascades 0..2
+  float cascade_texel[4] = {};   // world texel size for cascades 0..2
+  float env_params[4] = {};      // x: env intensity, y: prefilter max mip
 };
 
-// All three set-0 blocks live in one host buffer per frame slot; the three
-// bindings descriptor-point at these sub-ranges. Each sub-range starts at a
-// 256-byte boundary (the maximum possible minUniformBufferOffsetAlignment)
-// because Vulkan requires uniform buffer descriptor offsets to be aligned
-// to that limit, which varies per device.
+static_assert(sizeof(LightingData) == 288);
+static_assert(offsetof(LightingData, light_view_proj) == 32);
+static_assert(offsetof(LightingData, shadow_params) == 224);
+static_assert(offsetof(LightingData, cascade_splits) == 240);
+static_assert(offsetof(LightingData, cascade_texel) == 256);
+static_assert(offsetof(LightingData, env_params) == 272);
+
 struct FrameUniforms {
   CameraUbo camera;
   alignas(256) FrameData frame;
@@ -57,23 +68,17 @@ struct FrameUniforms {
 static_assert(offsetof(FrameUniforms, camera) == 0);
 static_assert(offsetof(FrameUniforms, frame) == 256);
 static_assert(offsetof(FrameUniforms, lighting) == 512);
-static_assert(sizeof(CameraUbo) == 160);
-static_assert(sizeof(FrameData) == 64);
-static_assert(sizeof(LightingData) == 128);
-static_assert(sizeof(FrameUniforms) == 768);
+static_assert(sizeof(FrameUniforms) == 1024);
 
-// Set 0, binding 3: per-draw instance data (one entry per primitive draw).
-// The same 128-byte record feeds both draw modes: as SSBO array elements
-// indexed by gl_InstanceID (indirect mode, the index travels in each
-// argument's firstInstance field) and as instanced vertex attributes
-// (direct instanced mode, model/normal columns at locations 4-10, material
-// index at location 11).
+// Set 0, per-draw instance data (one entry per primitive draw), addressed by
+// buffer device address from FrameData::instance_table and indexed by
+// gl_InstanceIndex (indirect argument firstInstance).
 struct InstanceData {
   glm::mat4 model;
   glm::vec4 normal_col0;
   glm::vec4 normal_col1;
   glm::vec4 normal_col2;
-  std::uint32_t material_index = 0;
+  std::uint32_t material_index = 0;  // index into the global material table
   std::uint32_t pad0 = 0;
   std::uint32_t pad1 = 0;
   std::uint32_t pad2 = 0;
@@ -94,25 +99,7 @@ inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_inde
   };
 }
 
-// Set 3, binding 0: one entry per glTF material (std430), indexed by the
-// per-draw material index from the instance data / read from the
-// GBuffer material-id attachment in the lighting pass.
-struct MaterialData {
-  float base_color[4] = {};
-  float emissive[4] = {};
-  float params0[4] = {};                  // metallic, roughness, alpha_cutoff, normal_scale
-  float params1[4] = {};                  // dielectric F0 rgb, clearcoat
-  float params2[4] = {};                  // clearcoat_roughness, unlit, alpha mode (0/1/2), unused
-  std::uint32_t texture_indices[4] = {};  // bindless sampled-image indices (dummies if absent)
-  std::uint32_t sampler_indices[4] = {};  // bindless sampler indices, matching the above
-  std::uint32_t tex_flags[4] = {};        // base, metalrough, normal, emissive present
-};
-
-static_assert(sizeof(MaterialData) == 128);
-
-// Per-draw push constants (vertex stage). The normal matrix columns are
-// stored as vec4s so the material index fits the guaranteed 128-byte
-// push-constant budget alongside the two transforms.
+// Per-draw push constants (vertex stage) for the selection highlight path.
 struct PushConstants {
   glm::mat4 model;
   glm::vec4 normal_col0;

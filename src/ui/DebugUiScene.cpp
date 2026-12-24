@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -19,8 +20,17 @@ void DebugUi::BuildSceneWindow(const UiContext &context) {
     ImGui::End();
     return;
   }
-  for (std::size_t i = 0; i < context.scene->nodes.size(); ++i) {
-    if (context.scene->nodes[i].parent < 0) {
+  if (ImGui::Button("Add instance")) {
+    const float spacing = std::max(context.scene->FitMax().x - context.scene->FitMin().x, 1.0F);
+    Transform root;
+    root.translation.x = spacing * 1.15F * static_cast<float>(context.scene->InstanceCount());
+    context.scene->AppendInstance(root);
+  }
+  ImGui::SameLine();
+  ImGui::Text("%zu instance(s)", context.scene->InstanceCount());
+  const SceneNodes &nodes = context.scene->Nodes();
+  for (std::size_t i = 0; i < nodes.parent.size(); ++i) {
+    if (nodes.parent[i] < 0) {
       DrawNodeTree(context, static_cast<std::int32_t>(i));
     }
   }
@@ -28,16 +38,17 @@ void DebugUi::BuildSceneWindow(const UiContext &context) {
 }
 
 void DebugUi::DrawNodeTree(const UiContext &context, std::int32_t node_index) {
-  const GltfSceneNode &node = context.scene->nodes[static_cast<std::size_t>(node_index)];
-  std::string label = node.name.empty() ? "Node #" + std::to_string(node_index) : node.name;
-  if (node.is_camera) {
+  const SceneNodes &nodes = context.scene->Nodes();
+  const auto index = static_cast<std::size_t>(node_index);
+  const std::string &name = nodes.names[index];
+  std::string label = name.empty() ? "Node #" + std::to_string(node_index) : name;
+  if (context.scene->IsCameraNode(node_index)) {
     label += " [camera]";
   }
   const bool selected = selected_node_ == node_index;
   bool open = false;
-  if (!node.children.empty()) {
+  if (!nodes.children[index].empty()) {
     const ImGuiTreeNodeFlags flags = selected ? ImGuiTreeNodeFlags_Selected : 0;
-    // Expand the whole hierarchy on first show so the full tree is visible.
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     open = ImGui::TreeNodeEx(label.c_str(), flags);
     if (ImGui::IsItemClicked(0)) {
@@ -48,10 +59,13 @@ void DebugUi::DrawNodeTree(const UiContext &context, std::int32_t node_index) {
   }
   ImGui::SameLine();
   ImGui::PushID(node_index);
-  ImGui::Checkbox("##visible", &const_cast<GltfSceneNode &>(node).visible);
+  bool visible = context.scene->NodeVisible(node_index);
+  if (ImGui::Checkbox("##visible", &visible)) {
+    context.scene->SetNodeVisible(node_index, visible);
+  }
   ImGui::PopID();
   if (open) {
-    for (const std::int32_t child : node.children) {
+    for (const std::int32_t child : nodes.children[index]) {
       DrawNodeTree(context, child);
     }
     ImGui::TreePop();
