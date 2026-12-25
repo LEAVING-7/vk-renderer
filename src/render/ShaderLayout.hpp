@@ -116,6 +116,7 @@ static_assert(offsetof(CullItem, local_index) == 60);
 static_assert(offsetof(CullItem, flags) == 64);
 
 inline constexpr std::uint32_t kCullFlagNoBounds = 1U;
+inline constexpr std::uint32_t kCullFlagInactive = 2U;
 
 inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index) -> InstanceData {
   const glm::mat4 normal = NormalMatrix(world);

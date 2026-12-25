@@ -1,0 +1,40 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "shaders/common/bindings.glsl"
+#include "shaders/common/cull_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Phase-1 command preparation for temporal occlusion culling: emit indirect
+// draws for objects that were visible in the previous frame. Those draws fill
+// depth + GBuffer first; Hi-Z is built from that depth and the remaining
+// objects are tested and appended in phase 2.
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.item_count) {
+        return;
+    }
+    CullItemBuffer items = CullItemBuffer(pc.items_address);
+    IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
+    CountBuffer counts = CountBuffer(pc.counts_address);
+
+    const CullItem item = items.items[index];
+    if ((item.flags & kCullFlagInactive) != 0u) {
+        return;
+    }
+    if (item.category == kTransparentCategory) {
+        return;
+    }
+    if (VisibilityBuffer(pc.prev_visibility_address).visible[index] == 0u) {
+        return;
+    }
+    const uint slot = atomicAdd(counts.counts[item.category], 1u);
+    if (slot < pc.capacity) {
+        args.commands[item.category * pc.capacity + slot] = MakeCommand(item, index);
+    }
+}

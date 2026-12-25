@@ -1,12 +1,16 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "asset/ModelData.hpp"
 #include "asset/TextureLoader.hpp"
 #include "gpu/BindlessResources.hpp"
+#include "gpu/DeletionQueue.hpp"
 #include "gpu/MaterialTable.hpp"
+#include "render/ShaderLayout.hpp"
 #include "vkw/Allocator.hpp"
 #include "vkw/Device.hpp"
 
@@ -60,6 +64,18 @@ class RenderScene final {
   auto UploadTexture(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
                      const TextureData &data, const Sampler &sampler) -> GpuTexture;
 
+  // Persistent per-object GPU buffers keyed by a stable object ID (scene node
+  // primitive order). Instances and culling metadata are double-buffered per
+  // frame slot; visibility ping-pongs between two buffers across frames.
+  auto EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator &allocator,
+                            DeletionQueue &deletion, std::uint32_t capacity,
+                            std::uint64_t retire_timeline_value) -> bool;
+  auto WriteInstances(std::uint32_t slot, std::span<const InstanceData> instances) -> bool;
+  auto WriteCullItems(std::uint32_t slot, std::span<const CullItem> items) -> bool;
+
+  static constexpr std::uint32_t kFrameSlots = 2;
+  static constexpr std::uint32_t kVisibilityBufferCount = 2;
+
   // Unregisters textures and releases the reserved material range.
   void Shutdown(BindlessResources &bindless, MaterialTable &materials);
 
@@ -93,7 +109,44 @@ class RenderScene final {
     return material_count_;
   }
 
+  [[nodiscard]]
+  auto ObjectCapacity() const -> std::uint32_t {
+    return object_capacity_;
+  }
+
+  [[nodiscard]]
+  auto InstanceAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots
+               ? static_cast<std::uint64_t>(object_buffers_.instances[slot].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto CullItemAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots
+               ? static_cast<std::uint64_t>(object_buffers_.cull_items[slot].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto VisibilityAddress(std::uint32_t index) const -> std::uint64_t {
+    return index < kVisibilityBufferCount
+               ? static_cast<std::uint64_t>(object_buffers_.visibility[index].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto VisibilityBuffer(std::uint32_t index) const -> const vkw::Buffer & {
+    return object_buffers_.visibility[index < kVisibilityBufferCount ? index : 0];
+  }
+
  private:
+  struct ObjectBuffers {
+    std::array<vkw::Buffer, kFrameSlots> instances;
+    std::array<vkw::Buffer, kFrameSlots> cull_items;
+    std::array<vkw::Buffer, kVisibilityBufferCount> visibility;
+  };
+
   auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture) -> bool;
 
   vkw::Buffer vertex_buffer_;
@@ -108,6 +161,8 @@ class RenderScene final {
   std::uint32_t material_base_ = 0;
   std::uint32_t material_count_ = 0;
   bool material_reserved_ = false;
+  ObjectBuffers object_buffers_;
+  std::uint32_t object_capacity_ = 0;
 };
 
 }  // namespace vkr

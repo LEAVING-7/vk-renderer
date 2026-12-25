@@ -149,11 +149,12 @@ void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdSetViewportScissor(device, cmd, extent);
     vkw::CmdPushConstants(device, cmd, pipeline_.Layout(), VK_SHADER_STAGE_VERTEX_BIT,
                           light_view_proj[cascade]);
+    const std::uint32_t arg_index = FrameResources::kShadowArgBase + cascade;
     device->vkCmdDrawIndexedIndirectCount(
         cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
-        resources.ArgOffset(FrameResources::kShadowArgIndex),
+        resources.ArgOffset(arg_index),
         resources.CountBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
-        resources.CountOffset(FrameResources::kShadowArgIndex), resources.Capacity(),
+        resources.CountOffset(arg_index), resources.Capacity(),
         sizeof(VkDrawIndexedIndirectCommand));
     vkw::CmdEndRendering(device, cmd);
   }

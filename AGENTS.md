@@ -120,7 +120,8 @@ cmake --build build/win-clang-release
 旧的 `--draw-mode instanced` 与 `Draw: instanced` 已删除：绘制路径统一为 GPU culling
 驱动的 indirect multi-draw（`vkCmdDrawIndexedIndirectCount`，instance/cull metadata
 通过 BDA 读取）。`RenderSettings::occlusion_culling`（调试窗口 “Hi-Z occlusion cull”）
-默认开启，线框模式或设备不支持 `R32_SFLOAT` storage image 时自动退回仅视锥剔除路径。
+默认关闭（过渡期用于对比计时），线框模式或设备不支持 `R32_SFLOAT` storage image 时
+自动退回仅视锥剔除路径。
 
 ## 目录结构
 
@@ -137,12 +138,12 @@ src/
   asset/               ModelData.hpp、GltfLoader.*、TextureLoader.*、EnvironmentBaker.*（CPU 环境与 SH9）
   scene/               Scene.*（SoA 实例/世界矩阵脏缓存）、Transform.hpp、Light.hpp、AnimationPlayer.*、CameraController.*
   render/              Renderer.*、RenderScene.*、RenderTargets.*、FrameResources.*、DrawList.*、PassLayouts.*、ShadowCascades.*、Capture.*、ShaderLayout.hpp
-    passes/            CullPass、ShadowPass、DepthPrepassPass、HiZPass、GBufferPass、AoPass、LightingPass、TransparentPass、TonemapPass、UiPass
+    passes/            CullPass、ShadowPass、HiZPass、GBufferPass、AoPass、LightingPass、TransparentPass、TonemapPass、UiPass
   ui/                  DebugUi 上下文/后端 + 按窗口拆分的 DebugUi{Scene,Inspector,Animation,Debug,Perf}.cpp
   core/                AppState.hpp、Log.hpp、MathUtil.hpp、GpuCommon.hpp
 shaders/
   common/              bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
-  passes/              cull_frustum.comp/cull_occlusion.comp/hiz_downsample.comp、depth_prepass.frag、shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
+  passes/              cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
 examples/vintage_car/ 调用 vkr_renderer 渲染 vintage-car 的示例 exe（默认 extended 变体）
 examples/veach_ajar/  渲染 veach-ajar（玻璃/发光材质 + PNG 纹理）的示例
 examples/animated_cube/ 仓库内自制动画立方体（TRS 通道动画）
@@ -164,9 +165,9 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
   失败保留旧场景且不退出应用。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
   （depth/GBuffer/HDR/shadow/AO/Hi-Z）；各 pass 之间的 barrier 统一在 `Renderer::Record`
-  系列函数里书写：Cull→Shadow/Prepass（cull args/count buffer 的 compute write →
-  `DRAW_INDIRECT` indirect read）、Shadow→采样、DepthPrepass→Hi-Z compute/GBuffer depth
-  read、Hi-Z→OcclusionCull、OcclusionCull→GBuffer/Transparent、GBuffer→AO/Lighting、
+  系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
+  `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
+  Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
   Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
   Transparent→Tonemap、Tonemap→UI、UI→capture transfer、capture→present。
   `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
@@ -181,17 +182,18 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
   - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
-    buffer device address 写入 `FrameData.material_table`；instance data 同样通过 BDA
-    （`FrameData.instance_table`）按 `gl_InstanceIndex` 索引。每槽位的 `CullItem`
-    元数据（包围球 + 紧致世界 AABB）、两套 cull/occlusion 间接参数与 count buffer、
-    stats 读回 buffer 也都由 `FrameResources` 按 scene 容量延迟回收重建；count/args
+    buffer device address 写入 `FrameData.material_table`；`RenderScene` 持有按稳定
+    object ID 索引的持久化 object buffer（每槽位 `InstanceData` + `CullItem`，双缓冲
+    per-frame 写入）以及两份 ping-pong 可见性 buffer，同样通过 BDA 访问。每槽位的三套
+    indirect args/count buffer（frustum/shadow、occlusion phase 2、previous-visible
+    phase 1）与 stats 读回 buffer 由 `FrameResources` 按 scene 容量延迟回收重建；count/args
     通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
   - `BindlessResources::Clear` 不再用于换模；槽位通过延迟 `Shutdown` 逐个注销。
-- **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联) → DepthPrepass → Hi-Z →
-  OcclusionCull (compute) → GBuffer → AO → Lighting → Transparent + Highlight →
-  Tonemap → UI → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时跳过
-  DepthPrepass/Hi-Z/OcclusionCull，GBuffer 直接清写深度；transparent 始终使用同一
-  cull 集的 indirect count 绘制。
+- **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联，逐级联列表) → [Hi-Z
+  开启时: Phase1 (上一帧可见集合写 GBuffer+depth) → Hi-Z → OcclusionCull → Phase2 (补画
+  新可见物体)] → GBuffer → AO → Lighting → Transparent + Highlight → Tonemap → UI →
+  Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
+  transparent 始终使用同一 cull 集的 indirect count 绘制。
   - GBuffer 采用紧凑 20 B/px 布局，并在创建前查询格式支持（不支持时回退 16F）：
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
     （八面体法线 xy + roughness + flags）、RT2 `R8G8B8A8_UNORM`（metallic、clearcoat、
@@ -200,21 +202,22 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
     mirrored 批次（mirrored 为负行列式节点，周期性地按状态分批 multi-draw），wireframe
     为独立 polygon-line pipeline。glTF CCW 前向面在 Y 翻转投影下按
     `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
-  - GPU 剔除（`CullPass`）：`DrawList` 不再做 CPU 视锥剔除，只上传每组 draw 的
-    `CullItem`（世界包围球 + 紧致世界 AABB）。frustum compute 对相机与 3 个阴影级联
-    做包围球测试，用原子计数器把 indirect 命令紧凑写入按 category/阴影分区的共享
+  - GPU 剔除（`CullPass`）：`DrawList` 不再做 CPU 视锥剔除，而是按稳定的
+    object ID（节点 primitive 顺序，隐藏项带 inactive flag 保留槽位）上传 primitive
+    级包围球/紧致 AABB。frustum compute 对相机与 3 个阴影级联分别做包围球测试，
+    用原子计数器把 indirect 命令紧凑写入按 category 与逐级联阴影分区的共享
     args buffer；transparent 分类保留 CPU 远近排序位置，以固定 count + 每条命令
     `instanceCount=0/1` 保序剔除。所有几何/阴影/透明绘制改为
     `vkCmdDrawIndexedIndirectCount`，不再由 CPU 上传逐条命令。
-  - Hi-Z 遮挡剔除：先运行 `DepthPrepassPass`（复用 `gbuffer.vert` 保证 clip 深度与
-    GBuffer 完全一致，`depth_prepass.frag` 复现 alpha-mask discard），再由 `HiZPass`
-    用 compute 生成 R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2
-    及奇数边沿最大值，空像素 depth=1.0）。`cull_occlusion.comp` 把世界 AABB 投影为
-    屏幕矩形与最近深度，仅当最近深度大于覆盖该矩形的所有 Hi-Z tile 最大深度（加
-    bias）时才保守剔除；透明物体也参与该测试。结果写入第二套 args/count buffer，
-    GBuffer 使用预填 depth（load + LEQUAL、不写深度）只着色未遮挡物体。最终可见
-    draw/triangle 计数从 GPU count buffer 拷贝到 host-visible stats buffer，供 UI
-    在下一帧显示。
+  - 两阶段 Hi-Z 遮挡剔除：`cull_previous.comp` 先按上一帧可见性生成 phase 1 列表，
+    GBuffer 第一遍绘制这些物体（写 depth + GBuffer）；`HiZPass` 用 compute 生成
+    R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2 及奇数边沿最大值，
+    空像素 depth=1.0）。`cull_occlusion.comp` 把全部物体世界 AABB 投影为屏幕矩形与
+    最近深度，仅当最近深度大于覆盖该矩形的所有 Hi-Z tile 最大深度（加 bias）时才
+    保守剔除，并把本帧可见性写入 ping-pong 可见性 buffer；phase 2 GBuffer 只补画
+    “本帧可见且上一帧不可见”的物体（load GBuffer/depth 后正常 depth test 写入）。
+    透明物体也参与该测试。最终可见 draw/triangle 计数从 GPU count buffer 拷贝到
+    host-visible stats buffer（transfer→host barrier），供 UI 在下一帧显示。
   - 透明物体按视空间深度从远到近绘制（`DrawList` 排序后 GPU 剔除阶段保留顺序写入
     independent 命令，`firstInstance` 保留全局项下标），透明/高亮在 HDR 上混合并按
     GBuffer 深度测试（不写深度）。
@@ -232,9 +235,10 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
 - **场景分层**：`ModelData` 是不可变资产（顶点/索引、网格、节点模板、材质、纹理、动画）；
   `Scene` 是运行时实例（SoA 节点、TRS、可见性、世界矩阵脏缓存，`UpdateWorldMatrices`
   只重算脏子树；支持 `AppendInstance` 放置同一模型多份）；`RenderScene` 是 GPU 场景
-  （合并顶点/索引缓冲、纹理 bindless 注册、全局材质表区间），上传由 Application 完成，
-  Renderer 只引用；`DrawList` 每帧从 `Scene` + `RenderScene` 生成绘制项、分类/透明
-  排序并上传实例与剔除元数据，实际可见性由 GPU compute 决定。
+  （合并顶点/索引缓冲、纹理 bindless 注册、全局材质表区间、稳定 object ID 的持久化
+  object buffer），上传由 Application 完成，Renderer 只引用；`DrawList` 每帧从
+  `Scene` + `RenderScene` 生成稳定 object ID 顺序的绘制项、分类/透明排序并上传实例
+  与 primitive 级剔除元数据，实际可见性由 GPU compute 决定。
   动画播放采样写入 `Scene` 本地 TRS 并标记脏节点；Inspector 编辑同样只改内存并标脏。
 - **场景导入**：`asset/GltfLoader` 用 cgltf + `MappedFile`（Win32/POSIX mmap）读取
   glTF/GLB/外部 buffer，`MappingPool` 维持映射存活；图像 `Image::encoded` 是映射视图；

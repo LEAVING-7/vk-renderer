@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -311,6 +312,86 @@ auto RenderScene::Upload(const vkw::Device &device, vkw::Allocator &allocator,
   return true;
 }
 
+auto RenderScene::EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator &allocator,
+                                       DeletionQueue &deletion, std::uint32_t capacity,
+                                       std::uint64_t retire_timeline_value) -> bool {
+  capacity = std::max(capacity, 1U);
+  if (capacity <= object_capacity_) {
+    return true;
+  }
+  const std::uint32_t new_capacity = std::max(capacity, 64U);
+  ObjectBuffers fresh;
+  const auto storage_flags =
+      VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
+  for (std::uint32_t slot = 0; slot < kFrameSlots; ++slot) {
+    fresh.instances[slot] = allocator.CreateBuffer(HostBufferDesc(
+        static_cast<VkDeviceSize>(new_capacity) * sizeof(InstanceData), storage_flags));
+    if (!fresh.instances[slot] || fresh.instances[slot].Address() == 0) {
+      vkr::log::Error("failed to create instance data buffer");
+      return false;
+    }
+    fresh.cull_items[slot] = allocator.CreateBuffer(
+        HostBufferDesc(static_cast<VkDeviceSize>(new_capacity) * sizeof(CullItem), storage_flags));
+    if (!fresh.cull_items[slot] || fresh.cull_items[slot].Address() == 0) {
+      vkr::log::Error("failed to create cull item buffer");
+      return false;
+    }
+  }
+  const std::vector<std::uint32_t> zeros(new_capacity, 0U);
+  for (std::uint32_t index = 0; index < kVisibilityBufferCount; ++index) {
+    fresh.visibility[index] = allocator.CreateBuffer(HostBufferDesc(
+        static_cast<VkDeviceSize>(new_capacity) * sizeof(std::uint32_t), storage_flags));
+    if (!fresh.visibility[index] || fresh.visibility[index].Address() == 0) {
+      vkr::log::Error("failed to create object visibility buffer");
+      return false;
+    }
+    if (!fresh.visibility[index].Write(std::span<const std::uint32_t>(zeros))) {
+      vkr::log::Error("failed to initialize object visibility buffer");
+      return false;
+    }
+  }
+  (void)device;
+  auto retired = std::make_shared<ObjectBuffers>(std::move(object_buffers_));
+  object_buffers_ = std::move(fresh);
+  object_capacity_ = new_capacity;
+  bool has_retired = false;
+  for (const vkw::Buffer &buffer : retired->instances) {
+    has_retired = has_retired || static_cast<bool>(buffer);
+  }
+  for (const vkw::Buffer &buffer : retired->cull_items) {
+    has_retired = has_retired || static_cast<bool>(buffer);
+  }
+  for (const vkw::Buffer &buffer : retired->visibility) {
+    has_retired = has_retired || static_cast<bool>(buffer);
+  }
+  if (has_retired) {
+    deletion.Defer(retire_timeline_value, [retired]() {});
+  }
+  return true;
+}
+
+auto RenderScene::WriteInstances(std::uint32_t slot, std::span<const InstanceData> instances)
+    -> bool {
+  if (slot >= kFrameSlots || !object_buffers_.instances[slot]
+      || instances.size() > object_capacity_) {
+    return false;
+  }
+  if (instances.empty()) {
+    return true;
+  }
+  return object_buffers_.instances[slot].Write(std::as_bytes(instances));
+}
+
+auto RenderScene::WriteCullItems(std::uint32_t slot, std::span<const CullItem> items) -> bool {
+  if (slot >= kFrameSlots || !object_buffers_.cull_items[slot] || items.size() > object_capacity_) {
+    return false;
+  }
+  if (items.empty()) {
+    return true;
+  }
+  return object_buffers_.cull_items[slot].Write(std::as_bytes(items));
+}
+
 void RenderScene::Shutdown(BindlessResources &bindless, MaterialTable &material_table) {
   auto unregister_texture = [&bindless](GpuTexture &texture) {
     if (texture.bindless_image) {
@@ -341,6 +422,16 @@ void RenderScene::Shutdown(BindlessResources &bindless, MaterialTable &material_
   dummy_black_ = GpuTexture{};
   dummy_normal_ = GpuTexture{};
   pending_staging_.clear();
+  for (vkw::Buffer &buffer : object_buffers_.instances) {
+    buffer.Reset();
+  }
+  for (vkw::Buffer &buffer : object_buffers_.cull_items) {
+    buffer.Reset();
+  }
+  for (vkw::Buffer &buffer : object_buffers_.visibility) {
+    buffer.Reset();
+  }
+  object_capacity_ = 0;
   vertex_buffer_.Reset();
   index_buffer_.Reset();
 }

@@ -47,7 +47,7 @@ struct AnimationState {
 struct RenderSettings {
   bool wireframe = false;
   bool shadow_enabled = true;
-  bool occlusion_culling = true;  // depth prepass + Hi-Z occlusion cull
+  bool occlusion_culling = false;  // temporal two-phase Hi-Z occlusion cull
   bool vsync = true;
   bool capture_screenshot = false;                     // one-shot: renderer captures then clears
   float clear_color[4] = {0.36F, 0.34F, 0.29F, 1.0F};  // warm studio backdrop tone
@@ -75,7 +75,7 @@ struct PassTimings {
   bool valid = false;
   float cull_ms = 0.0F;
   float shadow_ms = 0.0F;
-  float hiz_ms = 0.0F;  // depth prepass + Hi-Z pyramid + occlusion cull
+  float hiz_ms = 0.0F;  // phase-1 GBuffer + Hi-Z pyramid + occlusion cull
   float gbuffer_ms = 0.0F;
   float ao_ms = 0.0F;
   float lighting_ms = 0.0F;

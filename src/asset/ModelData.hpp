@@ -33,6 +33,10 @@ struct MeshPrimitive {
   std::uint32_t first_vertex = 0;
   std::uint32_t vertex_count = 0;
   std::uint32_t material = 0;  // index into ModelData::materials
+  float bounds_min[3] = {};
+  float bounds_max[3] = {};
+  bool has_bounds = false;
+  bool excluded_from_fit = false;  // ground-like helper geometry
 };
 
 // One mesh as triangle ranges into the model's shared vertex/index buffers.

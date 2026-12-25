@@ -9,7 +9,7 @@ struct CullItem {
     uint first_index;
     uint category;
     uint local_index;
-    uint flags;  // bit0: no bounds, always keep
+    uint flags;  // bit0: no bounds, always keep; bit1: inactive/hidden
     uint pad0;
     uint pad1;
     uint pad2;
@@ -35,6 +35,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer CountBuffer
     uint counts[];
 };
 
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer VisibilityBuffer {
+    uint visible[];
+};
+
 layout(push_constant, std430) uniform CullPush {
     uint64_t items_address;
     uint64_t args_address;
@@ -45,13 +49,18 @@ layout(push_constant, std430) uniform CullPush {
     uint hiz_mips;
     uint shadow_enabled;
     uint pad;
+    uint64_t prev_visibility_address;
+    uint64_t current_visibility_address;
 } pc;
 
 const uint kTransparentCategory = 4u;
-const uint kShadowCategory = 5u;
-const uint kVisibleDrawCountIndex = 6u;
-const uint kVisibleTriangleIndex = 7u;
-const uint kShadowDrawCountIndex = 8u;
+const uint kShadowCategoryBase = 5u;
+const uint kShadowCascadeCount = 3u;
+const uint kVisibleDrawCountIndex = 8u;
+const uint kVisibleTriangleIndex = 9u;
+const uint kShadowDrawCountIndex = 10u;
+const uint kCullFlagNoBounds = 1u;
+const uint kCullFlagInactive = 2u;
 
 void ExtractFrustumPlanes(mat4 vp, out vec4 planes[6]) {
     const vec4 row0 = vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);

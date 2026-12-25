@@ -77,10 +77,6 @@ auto Renderer::Init(Scene &scene, RenderScene &render_scene, VkExtent2D initial_
     Shutdown();
     return false;
   }
-  if (!depth_prepass_pass_.Init(device_, layouts_)) {
-    Shutdown();
-    return false;
-  }
   if (!hiz_pass_.Init(device_)) {
     Shutdown();
     return false;
@@ -121,14 +117,25 @@ auto Renderer::Init(Scene &scene, RenderScene &render_scene, VkExtent2D initial_
   return true;
 }
 
+auto Renderer::EnsureDrawBuffers(Scene &scene, RenderScene &render_scene) -> bool {
+  const std::uint32_t capacity = CountScenePrimitives(scene);
+  const std::uint64_t retire_value = frame_loop_.LastSubmittedValue();
+  return render_scene.EnsureObjectCapacity(device_, allocator_, context_.Deletion(), capacity,
+                                           retire_value)
+         && frame_resources_.EnsureDrawCapacity(device_, allocator_, context_.Deletion(), capacity,
+                                                retire_value);
+}
+
 auto Renderer::SetScene(Scene &scene, RenderScene &render_scene) -> bool {
+  if (!EnsureDrawBuffers(scene, render_scene)) {
+    return false;
+  }
   scene_ = &scene;
   render_scene_ = &render_scene;
   last_draw_calls_ = 0;
   last_triangles_ = 0;
-  const std::uint32_t capacity = CountScenePrimitives(scene);
-  return frame_resources_.EnsureDrawCapacity(device_, allocator_, context_.Deletion(), capacity,
-                                             frame_loop_.LastSubmittedValue());
+  visibility_parity_ = 0;
+  return true;
 }
 
 void Renderer::CollectGarbage() {
@@ -194,6 +201,26 @@ void Renderer::RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const {
                        vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
                        vkw::access::kDepthStencilAttachmentWrite, vkw::stage::kFragmentShader,
                        vkw::access::kShaderSampledRead);
+}
+
+void Renderer::RecordOcclusionPhase2Barriers(VkCommandBuffer cmd) const {
+  // Phase 2 loads the phase-1 GBuffer/depth attachments and writes newly
+  // visible geometry on top; make phase-1 writes and the Hi-Z depth reads
+  // visible before the second rendering scope.
+  for (std::size_t i = 0; i < kGBufferCount; ++i) {
+    vkw::CmdImageBarrier(device_, cmd, targets_.GBufferImage(i), VK_IMAGE_ASPECT_COLOR_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
+                         vkw::stage::kColorAttachmentOutput,
+                         vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
+  }
+  vkw::CmdImageBarrier(
+      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL,
+      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests | vkw::stage::kComputeShader,
+      vkw::access::kDepthStencilAttachmentWrite | vkw::access::kShaderSampledRead,
+      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
+      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
 }
 
 void Renderer::RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const {
@@ -282,6 +309,14 @@ auto Renderer::Render(FrameInput &input) -> Result {
       return Result::kFailure;
     }
   }
+  const std::uint32_t object_count = CountScenePrimitives(*scene_);
+  if (object_count > frame_resources_.Capacity()
+      || object_count > render_scene_->ObjectCapacity()) {
+    if (!EnsureDrawBuffers(*scene_, *render_scene_)) {
+      vkr::log::Error("failed to grow draw buffers for scene objects");
+      return Result::kFailure;
+    }
+  }
 
   FrameContext frame;
   const FrameBeginResult begin = frame_loop_.BeginFrame(device_, frame);
@@ -300,9 +335,15 @@ auto Renderer::Render(FrameInput &input) -> Result {
   }
 
   const glm::vec3 light_dir = LightDirection(*input.lighting);
+  glm::vec3 shadow_bounds_min(0.0F);
+  glm::vec3 shadow_bounds_max(0.0F);
+  bool has_shadow_bounds = scene_->ComputeWorldBounds(shadow_bounds_min, shadow_bounds_max, true);
+  if (!has_shadow_bounds) {
+    has_shadow_bounds = scene_->ComputeWorldBounds(shadow_bounds_min, shadow_bounds_max, false);
+  }
   const ShadowCascades cascades =
       FitShadowCascades(input.view, input.projection, input.eye, light_dir, input.near_plane,
-                        input.far_plane, scene_->HasBounds(), scene_->FitMin(), scene_->FitMax());
+                        input.far_plane, has_shadow_bounds, shadow_bounds_min, shadow_bounds_max);
 
   const VkExtent2D extent = frame_loop_.Extent();
   FrameData frame_data{};
@@ -327,7 +368,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.env2_indices[0] = env.dfg_lut;
   frame_data.env2_indices[1] = env.dfg_sampler;
   frame_data.material_table = context_.Materials().Address();
-  frame_data.instance_table = frame_resources_.InstanceAddress(frame.slot);
+  frame_data.instance_table = render_scene_->InstanceAddress(frame.slot);
   if (!PrepareFrameUniforms(frame.slot, input, cascades, frame_data)) {
     return Result::kFailure;
   }
@@ -335,12 +376,13 @@ auto Renderer::Render(FrameInput &input) -> Result {
   const bool effective_wireframe = input.settings->wireframe && gbuffer_pass_.WireframeAvailable();
   const bool use_occlusion = input.settings->occlusion_culling && targets_.HiZAvailable()
                              && hiz_pass_.Available() && !effective_wireframe
-                             && render_scene_->Ready();
+                             && render_scene_->Ready() && render_scene_->VisibilityAddress(0) != 0
+                             && render_scene_->VisibilityAddress(1) != 0;
   const FrameResources::IndirectSet camera_indirect =
       use_occlusion ? FrameResources::IndirectSet::kOcclusion : FrameResources::IndirectSet::kCull;
   draw_list_.Build(*scene_, *render_scene_, input.view, *input.settings,
                    gbuffer_pass_.WireframeAvailable());
-  if (!draw_list_.Write(frame_resources_, frame.slot)) {
+  if (!draw_list_.Write(*render_scene_, frame.slot)) {
     vkr::log::Error("failed to upload frame draw buffers");
     return Result::kFailure;
   }
@@ -357,8 +399,8 @@ auto Renderer::Render(FrameInput &input) -> Result {
   RecordInterFrameBarriers(cmd);
 
   profiler_.Write(cmd, frame.slot, 0, device_);
-  cull_pass_.RecordFrustum(cmd, device_, frame_resources_, frame.slot, draw_list_, *input.settings,
-                           !use_occlusion);
+  cull_pass_.RecordFrustum(cmd, device_, frame_resources_, frame.slot, *render_scene_, draw_list_,
+                           *input.settings, !use_occlusion);
   profiler_.Write(cmd, frame.slot, 1, device_);
   if (input.settings->shadow_enabled) {
     shadow_pass_.Record(cmd, device_, frame_resources_, context_.Bindless(), *render_scene_,
@@ -371,31 +413,42 @@ auto Renderer::Render(FrameInput &input) -> Result {
                          vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
   }
   profiler_.Write(cmd, frame.slot, 2, device_);
+  const std::uint64_t prev_visibility_address =
+      render_scene_->VisibilityAddress(visibility_parity_);
+  const std::uint64_t current_visibility_address =
+      render_scene_->VisibilityAddress(visibility_parity_ ^ 1U);
   if (use_occlusion) {
-    depth_prepass_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(),
-                               draw_list_, *render_scene_, frame.slot);
-    // Prepass depth is consumed by the Hi-Z reduction compute shader and then
-    // read by the GBuffer depth test.
+    // Phase 1: draw last frame's visible set into depth + GBuffer.
+    cull_pass_.RecordPrevious(cmd, device_, frame_resources_, frame.slot, *render_scene_,
+                              draw_list_, prev_visibility_address);
+    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
+                         *render_scene_, frame.slot, FrameResources::IndirectSet::kPrevious, false);
     vkw::CmdImageBarrier(device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                          vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-                         vkw::access::kDepthStencilAttachmentWrite,
-                         vkw::stage::kComputeShader | vkw::stage::kEarlyFragmentTests
-                             | vkw::stage::kLateFragmentTests,
-                         vkw::access::kShaderSampledRead | vkw::access::kDepthStencilAttachmentRead
-                             | vkw::access::kDepthStencilAttachmentWrite);
+                         vkw::access::kDepthStencilAttachmentWrite, vkw::stage::kComputeShader,
+                         vkw::access::kShaderSampledRead);
+    // Build Hi-Z from phase-1 depth, then test all frustum objects and emit
+    // phase-2 draws for objects that were not already drawn.
     hiz_pass_.Record(cmd, device_, targets_, extent);
     vkw::CmdImageBarrier(device_, cmd, targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                          vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite,
                          vkw::stage::kComputeShader, vkw::access::kShaderSampledRead);
-    cull_pass_.RecordOcclusion(cmd, device_, frame_resources_, frame.slot, draw_list_,
-                               targets_.HiZView(), context_.Bindless().DummyNearestSampler(),
-                               targets_.HiZMipCount(), true);
+    cull_pass_.RecordOcclusion(cmd, device_, frame_resources_, frame.slot, *render_scene_,
+                               draw_list_, targets_.HiZView(),
+                               context_.Bindless().DummyNearestSampler(), targets_.HiZMipCount(),
+                               prev_visibility_address, current_visibility_address, true);
+    RecordOcclusionPhase2Barriers(cmd);
   }
   profiler_.Write(cmd, frame.slot, 3, device_);
-  gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
-                       *render_scene_, frame.slot, camera_indirect, use_occlusion);
+  if (use_occlusion) {
+    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
+                         *render_scene_, frame.slot, FrameResources::IndirectSet::kOcclusion, true);
+  } else {
+    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
+                         *render_scene_, frame.slot, FrameResources::IndirectSet::kCull, false);
+  }
   RecordGBufferToLightingBarriers(cmd);
   profiler_.Write(cmd, frame.slot, 4, device_);
   ao_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), frame.slot);
@@ -454,6 +507,9 @@ auto Renderer::Render(FrameInput &input) -> Result {
   if (present == FramePresentResult::kFailure) {
     return Result::kFailure;
   }
+  if (use_occlusion) {
+    visibility_parity_ ^= 1U;
+  }
   if (present == FramePresentResult::kOutOfDate) {
     CollectGarbage();
     return Result::kSkipped;
@@ -482,13 +538,13 @@ void Renderer::Shutdown() {
   draw_list_ = DrawList{};
   profiler_.Shutdown();
   frame_resources_.Shutdown();
+  visibility_parity_ = 0;
   tonemap_pass_.Shutdown();
   transparent_pass_.Shutdown();
   lighting_pass_.Shutdown();
   ao_pass_.Shutdown();
   gbuffer_pass_.Shutdown();
   hiz_pass_.Shutdown();
-  depth_prepass_pass_.Shutdown();
   shadow_pass_.Shutdown();
   cull_pass_.Shutdown();
   targets_.Destroy();

@@ -15,7 +15,6 @@
 #include "render/ShadowCascades.hpp"
 #include "render/passes/AoPass.hpp"
 #include "render/passes/CullPass.hpp"
-#include "render/passes/DepthPrepassPass.hpp"
 #include "render/passes/GBufferPass.hpp"
 #include "render/passes/HiZPass.hpp"
 #include "render/passes/LightingPass.hpp"
@@ -115,8 +114,10 @@ class Renderer final {
  private:
   auto PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
                             const ShadowCascades &cascades, const FrameData &frame_data) -> bool;
+  auto EnsureDrawBuffers(Scene &scene, RenderScene &render_scene) -> bool;
   void RecordInterFrameBarriers(VkCommandBuffer cmd) const;
   void RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const;
+  void RecordOcclusionPhase2Barriers(VkCommandBuffer cmd) const;
   void RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const;
   void RecordTransparentToTonemapBarriers(VkCommandBuffer cmd) const;
 
@@ -132,7 +133,6 @@ class Renderer final {
   RenderTargets targets_;
   CullPass cull_pass_;
   ShadowPass shadow_pass_;
-  DepthPrepassPass depth_prepass_pass_;
   HiZPass hiz_pass_;
   GBufferPass gbuffer_pass_;
   AoPass ao_pass_;
@@ -152,6 +152,7 @@ class Renderer final {
   std::uint32_t last_draw_calls_ = 0;
   std::uint32_t last_triangles_ = 0;
   PassTimings pass_timings_{};
+  std::uint32_t visibility_parity_ = 0;
   bool initialized_ = false;
 };
 

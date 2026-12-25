@@ -17,7 +17,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // maximum depth of every Hi-Z tile covering its projected screen rectangle,
 // which guarantees every covered pixel already has closer opaque geometry.
 bool IsBoundsOccluded(CullItem item) {
-    if ((item.flags & 1u) != 0u) {
+    if ((item.flags & kCullFlagNoBounds) != 0u) {
         return false;
     }
     const vec3 world_min = item.bounds_min.xyz;
@@ -95,6 +95,8 @@ void main() {
     CullItemBuffer items = CullItemBuffer(pc.items_address);
     IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
     CountBuffer counts = CountBuffer(pc.counts_address);
+    VisibilityBuffer prev_visibility = VisibilityBuffer(pc.prev_visibility_address);
+    VisibilityBuffer current_visibility = VisibilityBuffer(pc.current_visibility_address);
 
     if (index == 0u) {
         counts.counts[kTransparentCategory] = pc.transparent_count;
@@ -104,7 +106,11 @@ void main() {
     }
 
     const CullItem item = items.items[index];
-    const bool no_bounds = (item.flags & 1u) != 0u;
+    if ((item.flags & kCullFlagInactive) != 0u) {
+        current_visibility.visible[index] = 0u;
+        return;
+    }
+    const bool no_bounds = (item.flags & kCullFlagNoBounds) != 0u;
     const vec3 center = item.center_radius.xyz;
     const float radius = item.center_radius.w;
     bool frustum_visible = true;
@@ -114,6 +120,8 @@ void main() {
         frustum_visible = SphereIntersectsFrustum(center, radius, camera_planes);
     }
     const bool visible = frustum_visible && !IsBoundsOccluded(item);
+    current_visibility.visible[index] = visible ? 1u : 0u;
+    const bool prev_visible = prev_visibility.visible[index] != 0u;
 
     IndirectCommand command = MakeCommand(item, index);
     if (item.category == kTransparentCategory) {
@@ -126,9 +134,13 @@ void main() {
             atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
         }
     } else if (visible) {
-        const uint slot = atomicAdd(counts.counts[item.category], 1u);
-        if (slot < pc.capacity) {
-            args.commands[item.category * pc.capacity + slot] = command;
+        // Objects already drawn in phase 1 (previous-frame visible) only need
+        // to be submitted in phase 2 when they newly became visible this frame.
+        if (!prev_visible) {
+            const uint slot = atomicAdd(counts.counts[item.category], 1u);
+            if (slot < pc.capacity) {
+                args.commands[item.category * pc.capacity + slot] = command;
+            }
         }
         atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
         atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);

@@ -10,10 +10,6 @@
 namespace vkr {
 namespace {
 
-struct RetiredBuffers {
-  std::vector<vkw::Buffer> buffers;
-};
-
 auto MakeDeviceBuffer(vkw::Allocator &allocator, VkDeviceSize bytes, VkBufferUsageFlags2 usage)
     -> vkw::Buffer {
   return allocator.CreateBuffer(vkw::BufferDesc{
@@ -75,15 +71,15 @@ void FrameResources::Shutdown() {
   for (Slot &slot : slots_) {
     slot.frame_set.Reset();
     slot.frame_ubo.Reset();
-    slot.instances.Reset();
-    slot.cull_items.Reset();
-    for (vkw::Buffer &buffer : slot.args) {
+  }
+  for (DrawBuffers &buffers : draw_buffers_) {
+    for (vkw::Buffer &buffer : buffers.args) {
       buffer.Reset();
     }
-    for (vkw::Buffer &buffer : slot.counts) {
+    for (vkw::Buffer &buffer : buffers.counts) {
       buffer.Reset();
     }
-    slot.stats.Reset();
+    buffers.stats.Reset();
   }
   descriptor_pool_.Reset();
   draw_capacity_ = 0;
@@ -98,41 +94,16 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
     return true;
   }
   const std::uint32_t new_capacity = std::max(capacity, 64U);
-  auto retired = std::make_shared<RetiredBuffers>();
   const VkDeviceSize arg_bytes =
       static_cast<VkDeviceSize>(kArgCount) * new_capacity * sizeof(VkDrawIndexedIndirectCommand);
   const VkDeviceSize count_bytes = CountBufferBytes();
-  for (Slot &slot : slots_) {
-    const auto retire = [&retired](vkw::Buffer &buffer) {
-      if (buffer) {
-        retired->buffers.push_back(std::move(buffer));
-      }
-    };
-    retire(slot.instances);
-    retire(slot.cull_items);
-    for (vkw::Buffer &buffer : slot.args) {
-      retire(buffer);
-    }
-    for (vkw::Buffer &buffer : slot.counts) {
-      retire(buffer);
-    }
-    retire(slot.stats);
 
-    slot.instances = allocator.CreateBuffer(HostBufferDesc(
-        static_cast<VkDeviceSize>(new_capacity) * sizeof(InstanceData),
-        VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
-    if (!slot.instances || slot.instances.Address() == 0) {
-      vkr::log::Error("failed to create instance data buffer");
-      return false;
-    }
-    slot.cull_items = allocator.CreateBuffer(HostBufferDesc(
-        static_cast<VkDeviceSize>(new_capacity) * sizeof(CullItem),
-        VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
-    if (!slot.cull_items || slot.cull_items.Address() == 0) {
-      vkr::log::Error("failed to create cull item buffer");
-      return false;
-    }
-    for (std::uint32_t set_index = 0; set_index < 2; ++set_index) {
+  // Build all replacement buffers first; any failure discards only the fresh
+  // allocations and leaves the current slot buffers untouched.
+  std::array<DrawBuffers, kSlotCount> fresh;
+  for (DrawBuffers &slot : fresh) {
+    for (std::uint32_t set_index = 0; set_index < static_cast<std::uint32_t>(IndirectSet::kCount);
+         ++set_index) {
       slot.args[set_index] = MakeDeviceBuffer(allocator, arg_bytes,
                                               VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT
                                                   | VK_BUFFER_USAGE_2_INDIRECT_BUFFER_BIT
@@ -163,11 +134,15 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
       return false;
     }
   }
-  (void)device;
+
+  const bool had_buffers = draw_capacity_ > 0;
+  auto retired = std::make_shared<std::array<DrawBuffers, kSlotCount>>(std::move(draw_buffers_));
+  draw_buffers_ = std::move(fresh);
   draw_capacity_ = new_capacity;
-  if (!retired->buffers.empty()) {
+  if (had_buffers) {
     deletion.Defer(retire_timeline_value, [retired]() {});
   }
+  (void)device;
   return true;
 }
 
@@ -178,36 +153,16 @@ auto FrameResources::WriteFrameUniforms(std::uint32_t slot, const FrameUniforms 
   return slots_[slot].frame_ubo.Write(std::span(&uniforms, 1));
 }
 
-auto FrameResources::WriteInstances(std::uint32_t slot, std::span<const InstanceData> instances)
-    -> bool {
-  if (slot >= slots_.size() || !slots_[slot].instances) {
-    return false;
-  }
-  if (instances.empty()) {
-    return true;
-  }
-  return slots_[slot].instances.Write(std::as_bytes(instances));
-}
-
-auto FrameResources::WriteCullItems(std::uint32_t slot, std::span<const CullItem> items) -> bool {
-  if (slot >= slots_.size() || !slots_[slot].cull_items) {
-    return false;
-  }
-  if (items.empty()) {
-    return true;
-  }
-  return slots_[slot].cull_items.Write(std::as_bytes(items));
-}
-
 auto FrameResources::ReadStats(std::uint32_t slot, std::array<std::uint32_t, kCountEntryCount> &out)
     -> bool {
-  if (slot >= slots_.size() || !slots_[slot].stats || slots_[slot].stats.Mapped() == nullptr) {
+  if (slot >= slots_.size() || !draw_buffers_[slot].stats
+      || draw_buffers_[slot].stats.Mapped() == nullptr) {
     return false;
   }
-  if (!slots_[slot].stats.Invalidate()) {
+  if (!draw_buffers_[slot].stats.Invalidate()) {
     return false;
   }
-  std::memcpy(out.data(), slots_[slot].stats.Mapped(), sizeof(out));
+  std::memcpy(out.data(), draw_buffers_[slot].stats.Mapped(), sizeof(out));
   return true;
 }
 

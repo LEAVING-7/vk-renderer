@@ -141,6 +141,12 @@ class Scene final {
     return glm::vec3(model_->fit_max[0], model_->fit_max[1], model_->fit_max[2]);
   }
 
+  // Current world-space bounds of visible mesh geometry (follows animation and
+  // appended instances). When `exclude_from_fit` is set, ground-like helper
+  // primitives excluded from camera framing are skipped.
+  auto ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max, bool exclude_from_fit) const
+      -> bool;
+
  private:
   std::shared_ptr<const ModelData> model_;
   SceneNodes nodes_;

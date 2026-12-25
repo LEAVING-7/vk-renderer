@@ -273,6 +273,12 @@ struct SceneBuilder {
       record.material = primitive.material != nullptr
                             ? static_cast<std::uint32_t>(primitive.material - data.materials)
                             : UINT32_MAX;
+      const std::string_view material_name =
+          primitive.material != nullptr && primitive.material->name != nullptr
+              ? std::string_view(primitive.material->name)
+              : std::string_view{};
+      record.excluded_from_fit =
+          ContainsInsensitive(out.name, "ground") || ContainsInsensitive(material_name, "ground");
       scene.vertices.reserve(scene.vertices.size() + position->count);
       for (cgltf_size i = 0; i < position->count; ++i) {
         Vertex vertex{};
@@ -291,6 +297,13 @@ struct SceneBuilder {
           std::memcpy(vertex.tangent, raw, sizeof(vertex.tangent));
         } else {
           vertex.tangent[3] = 1.0F;
+        }
+        if (!record.has_bounds) {
+          std::memcpy(record.bounds_min, vertex.position, sizeof(record.bounds_min));
+          std::memcpy(record.bounds_max, vertex.position, sizeof(record.bounds_max));
+          record.has_bounds = true;
+        } else {
+          BoundsInclude(record.bounds_min, record.bounds_max, vertex.position);
         }
         if (!out.has_bounds) {
           std::memcpy(out.bounds_min, vertex.position, sizeof(out.bounds_min));
@@ -396,12 +409,7 @@ struct SceneBuilder {
     if (self.mesh >= 0) {
       const Mesh &mesh = scene.meshes[static_cast<std::size_t>(self.mesh)];
       for (const MeshPrimitive &primitive : mesh.primitives) {
-        std::string material_name;
-        if (primitive.material != UINT32_MAX && primitive.material < scene.materials.size()) {
-          material_name = scene.materials[primitive.material].name;
-        }
-        const bool excluded_from_fit = ContainsInsensitive(mesh.name, "ground")
-                                       || ContainsInsensitive(material_name, "ground");
+        const bool excluded_from_fit = primitive.excluded_from_fit;
         for (std::uint32_t v = 0; v < primitive.vertex_count; ++v) {
           const Vertex &vertex = scene.vertices[primitive.first_vertex + v];
           float world_position[3] = {};

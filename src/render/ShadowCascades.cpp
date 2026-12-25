@@ -126,7 +126,17 @@ auto FitShadowCascades(const glm::mat4 &view, const glm::mat4 &proj, const glm::
     min_y += snap_y;
     max_y += snap_y;
 
-    const float near_plane_shadow = std::max(-max_z, 0.01F);
+    // Extend the near plane to cover the scene bounds so casters outside the
+    // camera slice but between the light and the slice are not clipped.
+    if (has_bounds) {
+      for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 p((corner & 1) != 0 ? fit_max.x : fit_min.x,
+                          (corner & 2) != 0 ? fit_max.y : fit_min.y,
+                          (corner & 4) != 0 ? fit_max.z : fit_min.z);
+        max_z = std::max(max_z, (light_view * glm::vec4(p, 1.0F)).z);
+      }
+    }
+    const float near_plane_shadow = -max_z;  // may be negative to include casters
     const float far_plane_shadow = std::max(-min_z, near_plane_shadow + 0.01F);
     glm::mat4 light_proj =
         glm::orthoRH_ZO(min_x, max_x, min_y, max_y, near_plane_shadow, far_plane_shadow);

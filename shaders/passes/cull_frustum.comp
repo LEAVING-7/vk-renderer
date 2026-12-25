@@ -25,7 +25,10 @@ void main() {
     }
 
     const CullItem item = items.items[index];
-    const bool no_bounds = (item.flags & 1u) != 0u;
+    if ((item.flags & kCullFlagInactive) != 0u) {
+        return;
+    }
+    const bool no_bounds = (item.flags & kCullFlagNoBounds) != 0u;
     vec3 center = item.center_radius.xyz;
     float radius = item.center_radius.w;
 
@@ -56,23 +59,21 @@ void main() {
     }
 
     if (pc.shadow_enabled != 0u && item.category != kTransparentCategory) {
-        bool shadow_visible = !no_bounds;
-        if (!no_bounds) {
-            for (int cascade = 0; cascade < 3; ++cascade) {
+        for (uint cascade = 0u; cascade < kShadowCascadeCount; ++cascade) {
+            bool shadow_visible = no_bounds;
+            if (!no_bounds) {
                 vec4 shadow_planes[6];
                 ExtractFrustumPlanes(lighting.light_view_proj[cascade], shadow_planes);
-                if (SphereIntersectsFrustum(center, radius, shadow_planes)) {
-                    shadow_visible = true;
-                    break;
+                shadow_visible = SphereIntersectsFrustum(center, radius, shadow_planes);
+            }
+            if (shadow_visible) {
+                const uint count_index = kShadowCategoryBase + cascade;
+                const uint slot = atomicAdd(counts.counts[count_index], 1u);
+                if (slot < pc.capacity) {
+                    args.commands[count_index * pc.capacity + slot] = command;
                 }
+                atomicAdd(counts.counts[kShadowDrawCountIndex], 1u);
             }
-        }
-        if (shadow_visible) {
-            const uint slot = atomicAdd(counts.counts[kShadowCategory], 1u);
-            if (slot < pc.capacity) {
-                args.commands[kShadowCategory * pc.capacity + slot] = command;
-            }
-            atomicAdd(counts.counts[kShadowDrawCountIndex], 1u);
         }
     }
 }

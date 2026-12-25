@@ -33,14 +33,17 @@ struct DrawItem {
   glm::vec4 bounds_min{};     // world-space AABB for Hi-Z screen/depth bounds
   glm::vec4 bounds_max{};
   bool has_bounds = false;
-  float sort_depth = 0.0F;  // view-space z (more negative = farther)
+  bool active = true;
+  float sort_depth = 0.0F;              // view-space z (more negative = farther)
+  std::uint32_t transparent_index = 0;  // position in back-to-front order
 };
 
-// Builds the per-frame draw list from Scene + RenderScene: visibility
-// classification, grouping by GL state category and back-to-front sorting of
-// transparent items. Frustum/Hi-Z culling happens on the GPU from the uploaded
-// cull items; this class writes instance data and cull metadata into the frame
-// slot's buffers.
+// Stable per-object draw list: one entry per scene node primitive in a fixed
+// traversal order (inactive/hidden nodes are kept with the inactive flag so
+// GPU object IDs stay stable across frames and visibility state survives
+// reordering). Frustum/Hi-Z culling happens on the GPU from the uploaded cull
+// items; this class writes instance data and cull metadata into the persistent
+// scene object buffers.
 class DrawList final {
  public:
   static constexpr std::uint32_t kCategoryCount = static_cast<std::uint32_t>(DrawCategory::kCount);
@@ -48,12 +51,7 @@ class DrawList final {
   auto Build(const Scene &scene, const RenderScene &render_scene, const glm::mat4 &view_matrix,
              const RenderSettings &settings, bool wireframe_available) -> void;
 
-  auto Write(FrameResources &resources, std::uint32_t slot) -> bool;
-
-  [[nodiscard]]
-  auto CategoryBase(DrawCategory category) const -> std::uint32_t {
-    return category_bases_[static_cast<std::uint32_t>(category)];
-  }
+  auto Write(RenderScene &render_scene, std::uint32_t slot) -> bool;
 
   [[nodiscard]]
   auto CategoryCount(DrawCategory category) const -> std::uint32_t {
@@ -77,7 +75,6 @@ class DrawList final {
 
  private:
   std::vector<DrawItem> items_;
-  std::array<std::uint32_t, kCategoryCount> category_bases_{};
   std::array<std::uint32_t, kCategoryCount> category_counts_{};
   std::vector<InstanceData> instance_scratch_;
   std::vector<CullItem> cull_item_scratch_;

@@ -43,18 +43,6 @@ auto GBufferPass::Init(const vkw::Device &device, const PassLayouts &layouts,
     vkr::log::Error("failed to create GBuffer pipeline");
     return false;
   }
-  // Variant used after the Hi-Z depth prepass: depth was already filled by the
-  // prepass, so test LEQUAL without writing it again and shade only fragments
-  // that match the closest prepass surface.
-  if (builder()
-          .CullMode(VK_CULL_MODE_BACK_BIT)
-          .DepthWrite(false)
-          .DepthCompareOp(VK_COMPARE_OP_LESS_OR_EQUAL)
-          .Build(device, prepass_pipeline_)
-      != VK_SUCCESS) {
-    vkr::log::Error("failed to create preloaded-depth GBuffer pipeline");
-    return false;
-  }
   wireframe_available_ = builder()
                              .CullMode(VK_CULL_MODE_NONE)
                              .PolygonMode(VK_POLYGON_MODE_LINE)
@@ -65,7 +53,6 @@ auto GBufferPass::Init(const vkw::Device &device, const PassLayouts &layouts,
 
 void GBufferPass::Shutdown() {
   wireframe_pipeline_.Reset();
-  prepass_pipeline_.Reset();
   pipeline_.Reset();
   wireframe_available_ = false;
 }
@@ -74,17 +61,23 @@ void GBufferPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                          const RenderTargets &targets, const FrameResources &resources,
                          const BindlessResources &bindless, const DrawList &draw_list,
                          const RenderScene &render_scene, std::uint32_t slot,
-                         FrameResources::IndirectSet camera_set, bool depth_preloaded) {
+                         FrameResources::IndirectSet camera_set, bool load_existing) {
+  const VkAttachmentLoadOp color_load =
+      load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+  const VkAttachmentLoadOp depth_load =
+      load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
   const std::array<VkRenderingAttachmentInfo, 4> attachments = {
-      vkw::MakeColorAttachment(targets.GBufferView(0), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F)),
-      vkw::MakeColorAttachment(targets.GBufferView(1), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F)),
-      vkw::MakeColorAttachment(targets.GBufferView(2), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F)),
-      vkw::MakeColorAttachment(targets.GBufferView(3), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F)),
+      vkw::MakeColorAttachment(targets.GBufferView(0), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F),
+                               color_load),
+      vkw::MakeColorAttachment(targets.GBufferView(1), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F),
+                               color_load),
+      vkw::MakeColorAttachment(targets.GBufferView(2), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F),
+                               color_load),
+      vkw::MakeColorAttachment(targets.GBufferView(3), vkw::ClearColor(0.0F, 0.0F, 0.0F, 0.0F),
+                               color_load),
   };
   const VkRenderingAttachmentInfo depth_attachment = vkw::MakeDepthAttachment(
-      targets.DepthView(), 1.0F,
-      depth_preloaded ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
-      VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL);
+      targets.DepthView(), 1.0F, depth_load, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL);
   vkw::CmdBeginRendering(device, cmd, targets.Extent(), attachments, &depth_attachment);
   vkw::CmdSetViewportScissor(device, cmd, targets.Extent());
   if (!render_scene.Ready()) {
@@ -113,15 +106,13 @@ void GBufferPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
         resources.CountBuffer(slot, camera_set).Handle(), resources.CountOffset(arg_index),
         resources.Capacity(), sizeof(VkDrawIndexedIndirectCommand));
   };
-  const VkPipeline fill_pipeline =
-      depth_preloaded ? prepass_pipeline_.Handle() : pipeline_.Handle();
   draw_batch(DrawCategory::kOpaque, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-             fill_pipeline);
+             pipeline_.Handle());
   draw_batch(DrawCategory::kDoubleSided, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-             fill_pipeline);
+             pipeline_.Handle());
   draw_batch(DrawCategory::kMirrored, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_CLOCKWISE,
-             fill_pipeline);
-  if (wireframe_available_) {
+             pipeline_.Handle());
+  if (wireframe_available_ && draw_list.CategoryCount(DrawCategory::kWireframe) > 0) {
     draw_batch(DrawCategory::kWireframe, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE,
                wireframe_pipeline_.Handle());
   }

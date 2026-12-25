@@ -1,6 +1,9 @@
 #include "scene/Scene.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <utility>
+#include <vector>
 
 namespace vkr {
 
@@ -161,6 +164,54 @@ void Scene::ResetPose() {
   nodes_.local = nodes_.initial;
   MarkAllDirty();
   UpdateWorldMatrices();
+}
+
+auto Scene::ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max, bool exclude_from_fit) const
+    -> bool {
+  out_min = glm::vec3(std::numeric_limits<float>::max());
+  out_max = glm::vec3(std::numeric_limits<float>::lowest());
+  if (!model_) {
+    return false;
+  }
+  const std::size_t count = nodes_.parent.size();
+  std::vector<std::uint8_t> visible(count, 0);
+  bool found = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::int32_t parent = nodes_.parent[i];
+    const bool parent_visible = parent < 0
+                                || (static_cast<std::size_t>(parent) < count
+                                    && visible[static_cast<std::size_t>(parent)] != 0);
+    visible[i] =
+        static_cast<std::uint8_t>(NodeVisible(static_cast<std::int32_t>(i)) && parent_visible);
+    if (visible[i] == 0) {
+      continue;
+    }
+    const std::int32_t mesh_index = nodes_.mesh[i];
+    if (mesh_index < 0 || static_cast<std::size_t>(mesh_index) >= model_->meshes.size()) {
+      continue;
+    }
+    const Mesh &mesh = model_->meshes[static_cast<std::size_t>(mesh_index)];
+    const glm::mat4 &world = nodes_.world[i];
+    for (const MeshPrimitive &primitive : mesh.primitives) {
+      if (!primitive.has_bounds) {
+        continue;
+      }
+      if (exclude_from_fit && primitive.excluded_from_fit) {
+        continue;
+      }
+      for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 local(
+            (corner & 1) != 0 ? primitive.bounds_max[0] : primitive.bounds_min[0],
+            (corner & 2) != 0 ? primitive.bounds_max[1] : primitive.bounds_min[1],
+            (corner & 4) != 0 ? primitive.bounds_max[2] : primitive.bounds_min[2]);
+        const glm::vec3 world_point = glm::vec3(world * glm::vec4(local, 1.0F));
+        out_min = glm::min(out_min, world_point);
+        out_max = glm::max(out_max, world_point);
+        found = true;
+      }
+    }
+  }
+  return found;
 }
 
 }  // namespace vkr
