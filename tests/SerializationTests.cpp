@@ -44,6 +44,18 @@ auto WriteFile(const std::filesystem::path &path, std::string_view text) -> bool
   return written == text.size() && closed;
 }
 
+auto MakeScene(std::string_view directional, std::string_view point, std::string_view spot)
+    -> std::string {
+  std::string json = R"({"version": 3, "prefabs": [], "directional_lights": [)";
+  json += directional;
+  json += R"(], "point_lights": [)";
+  json += point;
+  json += R"(], "spot_lights": [)";
+  json += spot;
+  json += "]}";
+  return json;
+}
+
 }  // namespace
 
 TEST_CASE("SceneRoundTripProducesIdenticalFile") {
@@ -102,6 +114,29 @@ TEST_CASE("SceneRoundTripProducesIdenticalFile") {
   CHECK(!loaded_world.Registry().view<DirectionalLight>().empty());
   CHECK(loaded_world.Registry().view<PointLight>().size() == 1U);
   CHECK(loaded_world.Registry().view<SpotLight>().size() == 1U);
+  {
+    const entt::entity root = *loaded_world.Registry().view<PrefabRoot>().begin();
+    const PrefabRoot &prefab = loaded_world.Registry().get<PrefabRoot>(root);
+    const std::string *asset_path = loaded_assets.ModelPath(prefab.asset);
+    REQUIRE(asset_path != nullptr);
+    CHECK(*asset_path == CubePath());
+    const LocalTransform &local = loaded_world.Registry().get<LocalTransform>(root);
+    CHECK((local.translation.x) == doctest::Approx(1.0F).epsilon(1e-4F));
+    CHECK((local.translation.y) == doctest::Approx(2.0F).epsilon(1e-4F));
+    CHECK((local.translation.z) == doctest::Approx(3.0F).epsilon(1e-4F));
+    CHECK((local.scale.x) == doctest::Approx(2.0F).epsilon(1e-4F));
+    CHECK((local.scale.y) == doctest::Approx(1.0F).epsilon(1e-4F));
+    CHECK((local.scale.z) == doctest::Approx(1.0F).epsilon(1e-4F));
+  }
+  {
+    const entt::entity sun = *loaded_world.Registry().view<DirectionalLight>().begin();
+    const DirectionalLight &restored = loaded_world.Registry().get<DirectionalLight>(sun);
+    CHECK((restored.azimuth_deg) == doctest::Approx(30.0F).epsilon(1e-4F));
+    CHECK((restored.elevation_deg) == doctest::Approx(25.0F).epsilon(1e-4F));
+    CHECK((restored.intensity) == doctest::Approx(7.5F).epsilon(1e-4F));
+    CHECK(!restored.active);
+    CHECK(loaded_world.Registry().get<Name>(sun).value == "TestSun");
+  }
   {
     const entt::entity loaded_point = *loaded_world.Registry().view<PointLight>().begin();
     const PointLight &restored = loaded_world.Registry().get<PointLight>(loaded_point);
@@ -207,6 +242,106 @@ TEST_CASE("SceneJsonLoaderEnforcesSchemaContract") {
     World world;
     CHECK(!LoadWorldScene(world, assets, version_path.string()));
   }
+}
+
+TEST_CASE("SceneJsonLoaderRejectsConstraintViolations") {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "vkr_tests" / "scene_constraints";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  const auto check_rejected = [&](const char *name, std::string_view json) {
+    const std::filesystem::path path = dir / (std::string(name) + ".vkrscene");
+    REQUIRE(WriteFile(path, json));
+    AssetRegistry assets;
+    World world;
+    CHECK_FALSE(LoadWorldScene(world, assets, path.string()));
+    CHECK(world.Registry().view<Name>().empty());
+  };
+
+  constexpr std::string_view kTransform =
+      R"({"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]})";
+  const auto point_light = [&](std::string_view color, std::string_view intensity,
+                               std::string_view range) {
+    std::string json = R"({"name": "P", "transform": )";
+    json += kTransform;
+    json += R"(, "color": )";
+    json += color;
+    json += R"(, "intensity": )";
+    json += intensity;
+    json += R"(, "range": )";
+    json += range;
+    json += R"(, "active": true})";
+    return json;
+  };
+  const auto spot_light = [&](std::string_view intensity, std::string_view range,
+                              std::string_view inner, std::string_view outer) {
+    std::string json = R"({"name": "S", "transform": )";
+    json += kTransform;
+    json += R"(, "color": [1, 1, 1], "intensity": )";
+    json += intensity;
+    json += R"(, "range": )";
+    json += range;
+    json += R"(, "inner_angle_deg": )";
+    json += inner;
+    json += R"(, "outer_angle_deg": )";
+    json += outer;
+    json += R"(, "active": true})";
+    return json;
+  };
+
+  check_rejected(
+      "negative_directional_intensity",
+      MakeScene(
+          R"({"name": "Sun", "azimuth_deg": 0, "elevation_deg": 0, "intensity": -1, "active": true})",
+          "", ""));
+  check_rejected("negative_point_intensity",
+                 MakeScene("", point_light("[1, 1, 1]", "-1", "5"), ""));
+  check_rejected("zero_point_range", MakeScene("", point_light("[1, 1, 1]", "10", "0"), ""));
+  check_rejected("point_color_wrong_length",
+                 MakeScene("", point_light("[1, 1]", "10", "5"), ""));
+  check_rejected(
+      "short_point_translation",
+      MakeScene(
+          "",
+          std::string(R"({"name": "P", "transform": {"translation": [1, 2], )") +
+              R"("rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}, "color": [1, 1, 1], "intensity": 10, "range": 5, "active": true})",
+          ""));
+  check_rejected("negative_spot_intensity",
+                 MakeScene("", "", spot_light("-1", "5", "10", "30")));
+  check_rejected("spot_inner_above_outer",
+                 MakeScene("", "", spot_light("10", "5", "40", "30")));
+  check_rejected("spot_angle_out_of_range",
+                 MakeScene("", "", spot_light("10", "5", "10", "180")));
+}
+
+TEST_CASE("SceneLoadFailureLeavesWorldUnchanged") {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "vkr_tests" / "scene_atomic";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path path = dir / "partial_prefabs.vkrscene";
+
+  std::string json = R"({"version": 3, "prefabs": [)";
+  json += R"({"path": ")";
+  json += CubePath();
+  json += R"(", "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}, )";
+  json += R"({"path": ")";
+  json += (dir / "missing_model.gltf").generic_string();
+  json += R"(", "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}], )";
+  json += R"("directional_lights": [{"name": "Sun", "azimuth_deg": 0, "elevation_deg": 0, "intensity": 1, "active": true}], "point_lights": [], "spot_lights": []})";
+  REQUIRE(WriteFile(path, json));
+
+  AssetRegistry assets;
+  World world;
+  const entt::entity existing = world.CreateEntity("Existing");
+  REQUIRE(world.Registry().valid(existing));
+
+  CHECK_FALSE(LoadWorldScene(world, assets, path.string()));
+  CHECK(world.Registry().view<Name>().size() == 1U);
+  CHECK(world.Registry().get<Name>(existing).value == "Existing");
+  CHECK(world.Registry().view<PrefabRoot>().empty());
+  CHECK(world.Registry().view<DirectionalLight>().empty());
 }
 
 TEST_CASE("SceneSchemaMatchesCheckedInFile") {

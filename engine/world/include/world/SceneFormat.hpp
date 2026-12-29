@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <string>
 #include <vector>
 
@@ -12,9 +11,9 @@ inline constexpr int kFormatVersion = 3;
 // directly, and SceneSchema.cpp derives the JSON Schema from the same types.
 
 struct TransformData {
-  std::array<float, 3> translation{0.0F, 0.0F, 0.0F};
-  std::array<float, 4> rotation{0.0F, 0.0F, 0.0F, 1.0F};  // x, y, z, w
-  std::array<float, 3> scale{1.0F, 1.0F, 1.0F};
+  std::vector<float> translation{0.0F, 0.0F, 0.0F};
+  std::vector<float> rotation{0.0F, 0.0F, 0.0F, 1.0F};  // x, y, z, w
+  std::vector<float> scale{1.0F, 1.0F, 1.0F};
 };
 
 struct PrefabData {
@@ -33,7 +32,7 @@ struct DirectionalLightData {
 struct PointLightData {
   std::string name = "PointLight";
   TransformData transform;
-  std::array<float, 3> color{1.0F, 1.0F, 1.0F};
+  std::vector<float> color{1.0F, 1.0F, 1.0F};
   float intensity = 50.0F;
   float range = 10.0F;
   bool active = true;
@@ -42,7 +41,7 @@ struct PointLightData {
 struct SpotLightData {
   std::string name = "SpotLight";
   TransformData transform;
-  std::array<float, 3> color{1.0F, 1.0F, 1.0F};
+  std::vector<float> color{1.0F, 1.0F, 1.0F};
   float intensity = 80.0F;
   float range = 15.0F;
   float inner_angle_deg = 18.0F;

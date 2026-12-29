@@ -1,10 +1,13 @@
 #include "world/Serialization.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "core/Log.hpp"
 #include "world/SceneFormat.hpp"
@@ -75,6 +78,103 @@ auto EntityLocalTransformOrIdentity(const entt::registry &registry, entt::entity
   return LocalTransform{};
 }
 
+auto ValidateFloatVector(const std::vector<float> &values, std::size_t expected_size,
+                         std::string_view label, std::string &error) -> bool {
+  if (values.size() != expected_size) {
+    error = std::format("{} must contain exactly {} values", label, expected_size);
+    return false;
+  }
+  for (const float value : values) {
+    if (!std::isfinite(value)) {
+      error = std::format("{} values must be finite", label);
+      return false;
+    }
+  }
+  return true;
+}
+
+auto ValidateTransform(const scene::TransformData &transform, std::string_view label,
+                       std::string &error) -> bool {
+  if (!ValidateFloatVector(transform.translation, 3, std::format("{}.translation", label),
+                           error)) {
+    return false;
+  }
+  if (!ValidateFloatVector(transform.rotation, 4, std::format("{}.rotation", label), error)) {
+    return false;
+  }
+  return ValidateFloatVector(transform.scale, 3, std::format("{}.scale", label), error);
+}
+
+auto ValidateSceneData(const scene::SceneData &doc, std::string &error) -> bool {
+  for (std::size_t i = 0; i < doc.prefabs.size(); ++i) {
+    if (!ValidateTransform(doc.prefabs[i].transform,
+                           std::format("prefabs[{}].transform", i), error)) {
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < doc.directional_lights.size(); ++i) {
+    const scene::DirectionalLightData &light = doc.directional_lights[i];
+    if (!std::isfinite(light.azimuth_deg) || !std::isfinite(light.elevation_deg)) {
+      error = std::format("directional_lights[{}] angles must be finite", i);
+      return false;
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0.0F) {
+      error = std::format("directional_lights[{}].intensity must be >= 0", i);
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < doc.point_lights.size(); ++i) {
+    const scene::PointLightData &light = doc.point_lights[i];
+    if (!ValidateTransform(light.transform, std::format("point_lights[{}].transform", i),
+                           error)) {
+      return false;
+    }
+    if (!ValidateFloatVector(light.color, 3, std::format("point_lights[{}].color", i),
+                             error)) {
+      return false;
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0.0F) {
+      error = std::format("point_lights[{}].intensity must be >= 0", i);
+      return false;
+    }
+    if (!std::isfinite(light.range) || !(light.range > 0.0F)) {
+      error = std::format("point_lights[{}].range must be > 0", i);
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < doc.spot_lights.size(); ++i) {
+    const scene::SpotLightData &light = doc.spot_lights[i];
+    if (!ValidateTransform(light.transform, std::format("spot_lights[{}].transform", i),
+                           error)) {
+      return false;
+    }
+    if (!ValidateFloatVector(light.color, 3, std::format("spot_lights[{}].color", i),
+                             error)) {
+      return false;
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0.0F) {
+      error = std::format("spot_lights[{}].intensity must be >= 0", i);
+      return false;
+    }
+    if (!std::isfinite(light.range) || !(light.range > 0.0F)) {
+      error = std::format("spot_lights[{}].range must be > 0", i);
+      return false;
+    }
+    const auto valid_angle = [](float angle) {
+      return std::isfinite(angle) && angle >= 0.0F && angle <= 179.0F;
+    };
+    if (!valid_angle(light.inner_angle_deg) || !valid_angle(light.outer_angle_deg)) {
+      error = std::format("spot_lights[{}] cone angles must be within [0, 179] degrees", i);
+      return false;
+    }
+    if (light.inner_angle_deg > light.outer_angle_deg) {
+      error = std::format("spot_lights[{}].inner_angle_deg must be <= outer_angle_deg", i);
+      return false;
+    }
+  }
+  return true;
+}
+
 auto BuildSceneDto(const World &world, const AssetRegistry &assets) -> scene::SceneData {
   scene::SceneData doc;
   doc.version = scene::kFormatVersion;
@@ -129,15 +229,34 @@ auto BuildSceneDto(const World &world, const AssetRegistry &assets) -> scene::Sc
 
 auto ApplySceneDto(World &world, AssetRegistry &assets, const std::string &path,
                    const scene::SceneData &doc) -> bool {
+  // Preload every prefab before touching the world so a failed load cannot
+  // leave a partially instantiated scene behind.
+  std::vector<AssetId> prefab_assets;
+  prefab_assets.reserve(doc.prefabs.size());
   for (const scene::PrefabData &record : doc.prefabs) {
     const AssetId asset = assets.LoadModel(record.path);
     if (assets.State(asset) != AssetState::kReady) {
       vkr::log::Error("scene '{}': failed to load prefab '{}'", path, record.path);
       return false;
     }
-    if (world.InstantiatePrefab(assets, asset, FromTransformDto(record.transform)) == entt::null) {
+    prefab_assets.push_back(asset);
+  }
+
+  std::vector<entt::entity> created_roots;
+  created_roots.reserve(doc.prefabs.size());
+  const auto rollback = [&world, &created_roots]() {
+    for (const entt::entity root : created_roots) {
+      world.DestroyEntity(root);
+    }
+  };
+  for (std::size_t i = 0; i < doc.prefabs.size(); ++i) {
+    const entt::entity root = world.InstantiatePrefab(
+        assets, prefab_assets[i], FromTransformDto(doc.prefabs[i].transform));
+    if (root == entt::null) {
+      rollback();
       return false;
     }
+    created_roots.push_back(root);
   }
   for (const scene::DirectionalLightData &record : doc.directional_lights) {
     const entt::entity entity = world.CreateEntity(record.name);
@@ -190,6 +309,11 @@ auto LoadJsonSceneText(World &world, AssetRegistry &assets, const std::string &p
   if (doc.version != scene::kFormatVersion) {
     vkr::log::Error("scene '{}': unsupported format version {} (expected {})", path,
                     doc.version, scene::kFormatVersion);
+    return false;
+  }
+  std::string validation_error;
+  if (!ValidateSceneData(doc, validation_error)) {
+    vkr::log::Error("scene '{}': {}", path, validation_error);
     return false;
   }
   return ApplySceneDto(world, assets, path, doc);

@@ -44,7 +44,7 @@
             "description": "Whether the light is enabled"
           },
           "color": {
-            "$ref": "#/$defs/std::array<float,3>",
+            "$ref": "#/$defs/std::vector<float>",
             "description": "Linear RGB color",
             "minItems": 3,
             "maxItems": 3
@@ -102,7 +102,7 @@
             "description": "Whether the light is enabled"
           },
           "color": {
-            "$ref": "#/$defs/std::array<float,3>",
+            "$ref": "#/$defs/std::vector<float>",
             "description": "Linear RGB color",
             "minItems": 3,
             "maxItems": 3
@@ -162,33 +162,29 @@
       "minimum": -2147483648,
       "maximum": 2147483647
     },
-    "std::array<float,3>": {
+    "std::vector<float>": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/float"
-      },
-      "maxItems": 3
+      }
     },
     "vkr::scene::TransformData": {
       "type": "object",
       "properties": {
         "rotation": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/float"
-          },
+          "$ref": "#/$defs/std::vector<float>",
           "description": "Local rotation quaternion [x, y, z, w]",
           "minItems": 4,
           "maxItems": 4
         },
         "scale": {
-          "$ref": "#/$defs/std::array<float,3>",
+          "$ref": "#/$defs/std::vector<float>",
           "description": "Local scale [x, y, z]",
           "minItems": 3,
           "maxItems": 3
         },
         "translation": {
-          "$ref": "#/$defs/std::array<float,3>",
+          "$ref": "#/$defs/std::vector<float>",
           "description": "Local translation in metres [x, y, z]",
           "minItems": 3,
           "maxItems": 3

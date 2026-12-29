@@ -73,7 +73,8 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
     模型资产卸载后经时间线延迟释放 GPU 资源。
   - `Serialization`：基于 Glaze 的版本化 JSON 场景格式 `.vkrscene`（version 3）；
     `SceneFormat.hpp` 的 DTO 同时供序列化与 JSON Schema 生成使用（`SceneSchema.cpp` /
-    `schemas/vkrscene.schema.json`）。运行时严格校验：未知字段、缺失字段和版本不匹配都会拒绝。
+    `schemas/vkrscene.schema.json`）。运行时严格校验：未知字段、缺失字段、版本不匹配、
+    数组长度和数值/锥角约束都会拒绝，加载失败不会修改世界（先全部加载资产再实例化）。
 - `vkr_animation`：`AnimationSystem` 驱动 `PrefabRoot` 的节点实体（glTF 动画通道按节点
   索引映射到实体），采样写入 `LocalTransform` 并标脏；暂停且时间/片段未变化时不再采样，
   保留手动编辑。
