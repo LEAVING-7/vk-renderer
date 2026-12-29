@@ -8,6 +8,7 @@ Glaze 处理 JSON 序列化/反序列化，Dear ImGui 提供调试 UI。渲染�
 Hi-Z 遮挡剔除驱动的 `vkCmdDrawIndexedIndirectCount` 多绘制路径。
 
 `vkr_renderer` 是唯一的通用查看器/编辑器可执行文件，通过命令行参数选择模型或场景；
+`.vkrscene` 使用 Glaze JSON 格式，配套 schema 位于 `schemas/vkrscene.schema.json`。
 configure 时下载/校验的 gltf-research-scenes 示例资源缓存到 `build/assets/`，也可直接
 加载仓库自带的 `assets/animated_cube/`。
 

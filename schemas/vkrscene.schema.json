@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "directional_lights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether the light is enabled"
+          },
+          "azimuth_deg": {
+            "$ref": "#/$defs/float",
+            "description": "Sun azimuth in degrees"
+          },
+          "elevation_deg": {
+            "$ref": "#/$defs/float",
+            "description": "Sun elevation in degrees"
+          },
+          "intensity": {
+            "$ref": "#/$defs/float",
+            "description": "Directional light intensity",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Entity name"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["name", "azimuth_deg", "elevation_deg", "intensity", "active"]
+      },
+      "description": "Directional lights; the first active one drives shadow cascades"
+    },
+    "point_lights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether the light is enabled"
+          },
+          "color": {
+            "$ref": "#/$defs/std::array<float,3>",
+            "description": "Linear RGB color",
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "intensity": {
+            "$ref": "#/$defs/float",
+            "description": "Light intensity (inverse-square falloff)",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Entity name"
+          },
+          "range": {
+            "$ref": "#/$defs/float",
+            "description": "Cutoff distance in metres",
+            "exclusiveMinimum": 0
+          },
+          "transform": {
+            "$ref": "#/$defs/vkr::scene::TransformData",
+            "description": "World position comes from the translation component of this transform"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["name", "transform", "color", "intensity", "range", "active"]
+      },
+      "description": "Omnidirectional point lights"
+    },
+    "prefabs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "glTF/GLB model path, relative to the working directory or absolute"
+          },
+          "transform": {
+            "$ref": "#/$defs/vkr::scene::TransformData",
+            "description": "Prefab root local transform"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["path", "transform"]
+      },
+      "description": "Instanced model prefabs"
+    },
+    "spot_lights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether the light is enabled"
+          },
+          "color": {
+            "$ref": "#/$defs/std::array<float,3>",
+            "description": "Linear RGB color",
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "inner_angle_deg": {
+            "$ref": "#/$defs/float",
+            "description": "Full-intensity inner cone half-angle in degrees (inner <= outer)",
+            "minimum": 0,
+            "maximum": 179
+          },
+          "intensity": {
+            "$ref": "#/$defs/float",
+            "description": "Light intensity (inverse-square falloff)",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Entity name"
+          },
+          "outer_angle_deg": {
+            "$ref": "#/$defs/float",
+            "description": "Outer cone half-angle in degrees (light reaches zero here)",
+            "minimum": 0,
+            "maximum": 179
+          },
+          "range": {
+            "$ref": "#/$defs/float",
+            "description": "Cutoff distance in metres",
+            "exclusiveMinimum": 0
+          },
+          "transform": {
+            "$ref": "#/$defs/vkr::scene::TransformData",
+            "description": "World position is the translation; the light emits along local -Z"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["name", "transform", "color", "intensity", "range", "inner_angle_deg", "outer_angle_deg", "active"]
+      },
+      "description": "Cone-shaped spot lights"
+    },
+    "version": {
+      "$ref": "#/$defs/int32_t",
+      "description": "Scene format version (must be 3)",
+      "minimum": 3,
+      "maximum": 3
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "float": {
+      "type": "number",
+      "minimum": -3.4028234663852886E38,
+      "maximum": 3.4028234663852886E38
+    },
+    "int32_t": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "std::array<float,3>": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/float"
+      },
+      "maxItems": 3
+    },
+    "vkr::scene::TransformData": {
+      "type": "object",
+      "properties": {
+        "rotation": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/float"
+          },
+          "description": "Local rotation quaternion [x, y, z, w]",
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "scale": {
+          "$ref": "#/$defs/std::array<float,3>",
+          "description": "Local scale [x, y, z]",
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "translation": {
+          "$ref": "#/$defs/std::array<float,3>",
+          "description": "Local translation in metres [x, y, z]",
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "additionalProperties": false,
+      "required": ["translation", "rotation", "scale"]
+    }
+  },
+  "required": ["version", "prefabs", "directional_lights", "point_lights", "spot_lights"],
+  "title": "vkrscene"
+}

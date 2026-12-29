@@ -71,9 +71,9 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
     `MeshRenderer` 实体创建/更新/销毁 `RenderWorld` 实例和 `RenderProxy`，同步方向光、
     点光源与聚光灯（位置/朝向取自实体 `WorldTransform`），采集选中子树 outline 句柄，
     模型资产卸载后经时间线延迟释放 GPU 资源。
-  - `Serialization`：基于 Glaze 的版本化 JSON 场景格式 `.vkrscene`（version 3；
-    prefab 路径 + root TRS + 方向光/点光/聚光；未知字段忽略、缺失字段默认；读取时仍兼容
-    旧版 v1/v2 行格式）。
+  - `Serialization`：基于 Glaze 的版本化 JSON 场景格式 `.vkrscene`（version 3）；
+    `SceneFormat.hpp` 的 DTO 同时供序列化与 JSON Schema 生成使用（`SceneSchema.cpp` /
+    `schemas/vkrscene.schema.json`）。运行时严格校验：未知字段、缺失字段和版本不匹配都会拒绝。
 - `vkr_animation`：`AnimationSystem` 驱动 `PrefabRoot` 的节点实体（glTF 动画通道按节点
   索引映射到实体），采样写入 `LocalTransform` 并标脏；暂停且时间/片段未变化时不再采样，
   保留手动编辑。
@@ -117,6 +117,7 @@ SDL 回调集中在 `engine/platform/src/SdlEntry.cpp`，由 CMake `vkr_add_app(
 | `third_party/imgui` | `https://github.com/ocornut/imgui.git` | `db0f247`（1.93.2 WIP） |
 | `third_party/entt` | `https://github.com/skypjack/entt.git` | `v3.15.0`（`d4014c7`） |
 | `third_party/glaze` | `https://github.com/stephenberry/glaze.git` | `v9.1.0`（`43b175e`） |
+| `third_party/doctest` | `https://github.com/doctest/doctest.git` | `v2.5.3`（`2d0a935`） |
 
 KTX 不使用子模块：通过 `find_package(KTX)` 使用本机安装的 KTX-Software
 CMake 包（默认提示路径 `D:/MyPrograms/KTX-Software`，可用 `KTX_DIR` 缓存变量
@@ -129,7 +130,7 @@ git submodule update --init --recursive
 ```
 
 zlib 与 libspng 是静态自建目标（`ZLIB::ZLIBSTATIC` + 手动 `spng` 目标，
-不用 libspng 自带 CMake 的系统 ZLIB `find_package`）；glm/cgltf/entt/glaze 为
+不用 libspng 自带 CMake 的系统 ZLIB `find_package`）；glm/cgltf/entt/glaze/doctest 为
 INTERFACE 目标，imgui 为静态目标，在 CMake 中定义。
 
 ## 依赖与工具链
@@ -173,6 +174,9 @@ cmake --build build/win-clang-debug
 # 单元测试（World/Transform/序列化/DrawList/ShadowCascades/slot 复用，纯 CPU）
 ctest --test-dir build/win-clang-debug --output-on-failure
 
+# 修改 SceneFormat.hpp 后重新生成并更新入库的 JSON Schema
+.\build\win-clang-debug\tools\scene_schema\vkr_scene_schema.exe schemas\vkrscene.schema.json
+
 # 使用 Vulkan SDK 的 VK_LAYER_LUNARG_screenshot 抓帧（输出 <dir>/<frame>.ppm）
 .\build\win-clang-debug\vk_renderer.exe --model <scene.gltf> --frames 3 `
   --screenshot 0 --screenshot-dir shots
@@ -193,7 +197,7 @@ cmake --build --preset win-mingw-release
 - `--model <path>`：要加载的 glTF/GLB 路径（查看器必填；示例预置默认场景，
   显式参数可覆盖）。
 - `--scene <path>`：加载 `.vkrscene` JSON 场景文件（prefab + 方向光/点光/聚光），可替代
-  `--model`；旧版行格式也会被兼容读取。
+  `--model`。
 - `--save-scene <path>`：初始化完成后把当前 world 写出为 `.vkrscene`。
 - `--add-model <path>`：额外实例化一个模型到同一 world（可重复）。
 - `--frames <N>`：提交并呈现 N 帧后正常退出；缺省或 `0` 表示持续运行到窗口关闭或按 ESC。
@@ -236,13 +240,16 @@ engine/
               FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout
               include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
               Ao/Lighting/Transparent/Tonemap）
-  world/      Components/World/Transform/TransformSystem/RenderSync/Serialization
+  world/      Components/World/Transform/TransformSystem/RenderSync/Serialization/
+              SceneFormat/SceneSchema
   animation/  AnimationSystem
   input/      Input (InputState/InputRouter/Action)
   runtime/    Engine/CameraController
 editor/       include/editor/{DebugUi,ImGuiOverlay}.hpp, src/DebugUi*.cpp + ImGuiOverlay.cpp
 apps/viewer/  Application.*（组合根）、Options.*、Main.cpp（CreateApp 工厂）
 games/sample/ 最小示例游戏（不链接 editor）
+tools/scene_schema/ 生成 .vkrscene JSON Schema 的小工具（vkr_scene_schema）
+schemas/      vkrscene.schema.json（入库的 JSON Schema，测试校验与生成结果一致）
 assets/       animated_cube 示例模型（cube.gltf / cube.bin）
 shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
@@ -250,8 +257,8 @@ shaders/
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
               shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与
               bake_irradiance/prefilter/dfg + fullscreen.vert
-third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze 子模块
-tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
+third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze / doctest 子模块
+tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 ```
 
 ## 实现要点
@@ -290,7 +297,8 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
   递归标记子树，`TransformSystem` 按深度更新。
   `RenderSync` 每帧遍历 `MeshRenderer + WorldTransform`，懒创建该模型 GPU 资源、按 mesh
   句柄创建 `RenderWorld` 实例并推送 transform/可见性/材质覆盖；模型卸载后无引用时释放
-  纹理/材质/网格。资产序列化为 `.vkrscene` JSON（Glaze，带版本号），旧版行格式可兼容读取。
+  纹理/材质/网格。资产序列化为 `.vkrscene` JSON（Glaze，带版本号），格式由
+  `schemas/vkrscene.schema.json` 描述并从同一 DTO 自动生成。
 - **资源生命周期**：`GpuContext` 创建一次；`FrameLoop` 持有 swapchain、`FrameSync` 与
   每槽位命令池/命令缓冲，resize 仅重建 swapchain 并保留 `FrameSync` 的 timeline 值。
   `Renderer` 每次 swapchain 重建时重建 `RenderTargets`，不调用 `vkDeviceWaitIdle`。
@@ -432,8 +440,10 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
 
 ## 验证与约定补充
 
-- **自动化测试与 CI**：`tests/` 下 `vkr_tests` 通过 CTest 运行（World/TransformSystem/
-  序列化往返/DrawList/ShadowCascades/slot 复用/资产路径与动画暂停行为）；可用
+- **自动化测试与 CI**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
+  `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`）并通过 CTest 运行（World/TransformSystem/
+  序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/slot 复用/资产路径与动画
+  暂停行为）；可用
   `ctest --test-dir build/<preset> --output-on-failure` 或 `build/.../tests/vkr_tests.exe`
   直接运行。`.github/workflows/ci.yml` 在 Windows runner 上构建 Debug/Release 并跑测试，
   检测到 Vulkan 设备时再以 `VK_LAYER_VALIDATE_SYNC=1` 跑 `--frames --capture` 与

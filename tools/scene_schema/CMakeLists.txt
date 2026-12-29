@@ -1,0 +1,4 @@
+add_executable(vkr_scene_schema main.cpp)
+target_link_libraries(vkr_scene_schema PRIVATE vkr_world)
+vkwrap_apply_options(vkr_scene_schema)
+vkr_copy_runtime_dlls(vkr_scene_schema)

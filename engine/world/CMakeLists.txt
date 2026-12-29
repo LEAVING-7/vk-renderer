@@ -1,6 +1,7 @@
 # EnTT ECS world + RenderSync bridge.
 add_library(vkr_world STATIC
     src/RenderSync.cpp
+    src/SceneSchema.cpp
     src/Serialization.cpp
     src/TransformSystem.cpp
     src/World.cpp)

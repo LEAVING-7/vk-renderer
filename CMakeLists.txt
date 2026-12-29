@@ -24,6 +24,7 @@ add_subdirectory(engine)
 add_subdirectory(editor)
 add_subdirectory(apps/viewer)
 add_subdirectory(games/sample)
+add_subdirectory(tools/scene_schema)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

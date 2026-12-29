@@ -54,7 +54,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkwrap/cmake/ShaderCompiler.cma
 
 # --- Third-party: zlib (static, feeds libspng), libspng, cgltf, ImGui, EnTT,
 # Glaze -- pinned git submodules under third_party/ (see .gitmodules).
-foreach(dep cgltf glm libspng imgui zlib entt glaze)
+foreach(dep cgltf glm libspng imgui zlib entt glaze doctest)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${dep}")
         message(FATAL_ERROR
             "third_party/${dep} submodule is not initialized. Run:\n"
@@ -74,6 +74,12 @@ add_library(glaze::glaze ALIAS glaze)
 target_include_directories(glaze SYSTEM INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glaze/include")
 target_compile_features(glaze INTERFACE cxx_std_23)
+
+# doctest is header-only (unit test framework for vkr_tests).
+add_library(doctest INTERFACE)
+add_library(doctest::doctest ALIAS doctest)
+target_include_directories(doctest SYSTEM INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/doctest")
 
 set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)

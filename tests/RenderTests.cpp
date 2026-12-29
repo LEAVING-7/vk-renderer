@@ -1,4 +1,4 @@
-#include "TestHarness.hpp"
+#include <doctest/doctest.h>
 
 #include <array>
 #include <cmath>
@@ -37,7 +37,7 @@ auto MakeMeshDesc(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &ind
 
 }  // namespace
 
-VKR_TEST(ShadowCascadesFitAndCoverSlices) {
+TEST_CASE("ShadowCascadesFitAndCoverSlices") {
   const glm::vec3 eye(0.0F, 2.0F, 8.0F);
   const glm::mat4 view = glm::lookAtRH(eye, glm::vec3(0.0F), glm::vec3(0.0F, 1.0F, 0.0F));
   const glm::mat4 proj = MatPerspective(glm::radians(60.0F), 16.0F / 9.0F, 0.1F, 100.0F);
@@ -46,25 +46,25 @@ VKR_TEST(ShadowCascadesFitAndCoverSlices) {
       FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, true, glm::vec3(-2.0F, -1.0F, -2.0F),
                         glm::vec3(2.0F, 1.5F, 2.0F));
 
-  VKR_CHECK(cascades.far_distance > 0.1F);
-  VKR_CHECK(cascades.far_distance <= 100.0F);
-  VKR_CHECK_NEAR(cascades.splits[2], cascades.far_distance, 1e-5F);
-  VKR_CHECK(cascades.splits[0] > 0.1F);
-  VKR_CHECK(cascades.splits[0] < cascades.splits[1]);
-  VKR_CHECK(cascades.splits[1] < cascades.splits[2]);
+  CHECK(cascades.far_distance > 0.1F);
+  CHECK(cascades.far_distance <= 100.0F);
+  CHECK((cascades.splits[2]) == doctest::Approx(cascades.far_distance).epsilon(1e-5F));
+  CHECK(cascades.splits[0] > 0.1F);
+  CHECK(cascades.splits[0] < cascades.splits[1]);
+  CHECK(cascades.splits[1] < cascades.splits[2]);
 
   const glm::mat4 inv_view_proj = glm::inverse(proj * view);
   const std::array<glm::vec2, 4> ndc = {glm::vec2(-1.0F, -1.0F), glm::vec2(1.0F, -1.0F),
                                         glm::vec2(1.0F, 1.0F), glm::vec2(-1.0F, 1.0F)};
   for (std::size_t cascade = 0; cascade < 3; ++cascade) {
-    VKR_CHECK(cascades.texel_world[cascade] > 0.0F);
+    CHECK(cascades.texel_world[cascade] > 0.0F);
     for (int column = 0; column < 4; ++column) {
       for (int row = 0; row < 4; ++row) {
-        VKR_CHECK(std::isfinite(cascades.light_view_proj[cascade][column][row]));
+        CHECK(std::isfinite(cascades.light_view_proj[cascade][column][row]));
       }
     }
     for (const glm::vec4 &plane : cascades.frusta[cascade].planes) {
-      VKR_CHECK_NEAR(glm::length(glm::vec3(plane)), 1.0F, 1e-4F);
+      CHECK((glm::length(glm::vec3(plane))) == doctest::Approx(1.0F).epsilon(1e-4F));
     }
     const float split_near = cascade == 0 ? 0.1F : cascades.splits[cascade - 1];
     const float split_far = cascades.splits[cascade];
@@ -77,9 +77,12 @@ VKR_TEST(ShadowCascadesFitAndCoverSlices) {
       for (const float distance : {split_near, split_far}) {
         const glm::vec3 world = eye + ray * distance;
         const glm::vec4 clip = cascades.light_view_proj[cascade] * glm::vec4(world, 1.0F);
-        VKR_CHECK(clip.x >= -1.01F && clip.x <= 1.01F);
-        VKR_CHECK(clip.y >= -1.01F && clip.y <= 1.01F);
-        VKR_CHECK(clip.z >= -0.01F && clip.z <= 1.01F);
+        CHECK_GE(clip.x, -1.01F);
+        CHECK_LE(clip.x, 1.01F);
+        CHECK_GE(clip.y, -1.01F);
+        CHECK_LE(clip.y, 1.01F);
+        CHECK_GE(clip.z, -0.01F);
+        CHECK_LE(clip.z, 1.01F);
       }
     }
   }
@@ -87,12 +90,12 @@ VKR_TEST(ShadowCascadesFitAndCoverSlices) {
   const ShadowCascades unbounded =
       FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, false, glm::vec3(0.0F),
                         glm::vec3(0.0F));
-  VKR_CHECK_NEAR(unbounded.far_distance, 100.0F, 1e-4F);
-  VKR_CHECK(unbounded.splits[0] < unbounded.splits[1]);
-  VKR_CHECK(unbounded.splits[1] < unbounded.splits[2]);
+  CHECK((unbounded.far_distance) == doctest::Approx(100.0F).epsilon(1e-4F));
+  CHECK(unbounded.splits[0] < unbounded.splits[1]);
+  CHECK(unbounded.splits[1] < unbounded.splits[2]);
 }
 
-VKR_TEST(DrawListBuildsClassifiesAndUpdatesItems) {
+TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   RenderWorld world;
   std::vector<Vertex> vertices;
   std::vector<std::uint32_t> indices;
@@ -107,100 +110,100 @@ VKR_TEST(DrawListBuildsClassifiesAndUpdatesItems) {
       .indices = desc.indices,
       .primitives = std::span<const MeshPrimitiveDesc>(primitives),
   });
-  VKR_REQUIRE(mesh);
+  REQUIRE(mesh);
 
   const InstanceHandle visible = world.AddInstance(InstanceDesc{.mesh = mesh});
   InstanceDesc mirrored_desc;
   mirrored_desc.mesh = mesh;
   mirrored_desc.transform = glm::scale(glm::mat4(1.0F), glm::vec3(-1.0F, 1.0F, 1.0F));
   const InstanceHandle mirrored = world.AddInstance(mirrored_desc);
-  VKR_REQUIRE(visible);
-  VKR_REQUIRE(mirrored);
-  VKR_REQUIRE(world.ObjectHighWater() == 4U);
+  REQUIRE(visible);
+  REQUIRE(mirrored);
+  REQUIRE(world.ObjectHighWater() == 4U);
 
   const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F),
                                        glm::vec3(0.0F, 1.0F, 0.0F));
   RenderSettings settings;
   DrawList draw_list;
   draw_list.Build(world, view, settings, true);
-  VKR_REQUIRE(draw_list.ItemCount() == 4U);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 2U);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 2U);
-  VKR_CHECK(draw_list.Items()[0].first_index == 0U);
-  VKR_CHECK(draw_list.Items()[0].index_count == 3U);
-  VKR_CHECK(draw_list.Items()[1].first_index == 3U);
-  VKR_CHECK(draw_list.Items()[0].active);
-  VKR_CHECK(draw_list.Items()[0].instance_handle == visible);
-  VKR_CHECK(draw_list.Items()[2].instance_handle == mirrored);
-  VKR_CHECK(draw_list.Items()[2].category == DrawCategory::kMirrored);
+  REQUIRE(draw_list.ItemCount() == 4U);
+  CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 2U);
+  CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 2U);
+  CHECK(draw_list.Items()[0].first_index == 0U);
+  CHECK(draw_list.Items()[0].index_count == 3U);
+  CHECK(draw_list.Items()[1].first_index == 3U);
+  CHECK(draw_list.Items()[0].active);
+  CHECK(draw_list.Items()[0].instance_handle == visible);
+  CHECK(draw_list.Items()[2].instance_handle == mirrored);
+  CHECK(draw_list.Items()[2].category == DrawCategory::kMirrored);
 
   // Wireframe overrides opaque/mirrored batches when available.
   settings.wireframe = true;
   draw_list.Build(world, view, settings, true);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 0U);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 0U);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 4U);
+  CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 0U);
+  CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 0U);
+  CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 4U);
 
   // Hidden instances stay in the list (object IDs remain stable) but are inactive.
   world.SetVisible(visible, false);
   draw_list.Build(world, view, settings, true);
-  VKR_CHECK(draw_list.ItemCount() == 4U);
-  VKR_CHECK(!draw_list.Items()[0].active);
-  VKR_CHECK(!draw_list.Items()[1].active);
-  VKR_CHECK(draw_list.Items()[2].active);
-  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 2U);
+  CHECK(draw_list.ItemCount() == 4U);
+  CHECK(!draw_list.Items()[0].active);
+  CHECK(!draw_list.Items()[1].active);
+  CHECK(draw_list.Items()[2].active);
+  CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 2U);
 }
 
-VKR_TEST(RenderWorldObjectSlotsReuseAfterTimeline) {
+TEST_CASE("RenderWorldObjectSlotsReuseAfterTimeline") {
   RenderWorld world;
   std::vector<Vertex> vertices;
   std::vector<std::uint32_t> indices;
   std::vector<MeshPrimitiveDesc> primitives;
   const MeshDesc desc = MakeMeshDesc(vertices, indices, primitives);
   const MeshHandle mesh = world.CreateMesh(desc);
-  VKR_REQUIRE(mesh);
+  REQUIRE(mesh);
 
   const InstanceHandle first = world.AddInstance(InstanceDesc{.mesh = mesh});
-  VKR_REQUIRE(first);
-  VKR_REQUIRE(world.ObjectHighWater() == 1U);
+  REQUIRE(first);
+  REQUIRE(world.ObjectHighWater() == 1U);
 
   // Retiring at timeline 10 keeps slot 0 out of circulation until garbage
   // collection sees a completed timeline >= 10.
   world.Remove(first, 10);
-  VKR_CHECK(!world.Instances().Contains(first));
-  VKR_CHECK(world.Instances().Get(first) == nullptr);
+  CHECK(!world.Instances().Contains(first));
+  CHECK(world.Instances().Get(first) == nullptr);
 
   const InstanceHandle second = world.AddInstance(InstanceDesc{.mesh = mesh});
-  VKR_REQUIRE(second);
-  VKR_REQUIRE(world.ObjectHighWater() == 2U);
+  REQUIRE(second);
+  REQUIRE(world.ObjectHighWater() == 2U);
 
   const glm::mat4 view(1.0F);
   RenderSettings settings;
   DrawList draw_list;
   draw_list.Build(world, view, settings, false);
-  VKR_REQUIRE(draw_list.ItemCount() == 2U);
-  VKR_CHECK(!draw_list.Items()[0].active);
-  VKR_CHECK(draw_list.Items()[1].active);
-  VKR_CHECK(draw_list.Items()[1].instance_handle == second);
+  REQUIRE(draw_list.ItemCount() == 2U);
+  CHECK(!draw_list.Items()[0].active);
+  CHECK(draw_list.Items()[1].active);
+  CHECK(draw_list.Items()[1].instance_handle == second);
 
   world.CollectGarbage(9);
   const InstanceHandle third = world.AddInstance(InstanceDesc{.mesh = mesh});
-  VKR_REQUIRE(third);
-  VKR_CHECK(world.ObjectHighWater() == 3U);
+  REQUIRE(third);
+  CHECK(world.ObjectHighWater() == 3U);
 
   world.CollectGarbage(10);
   const InstanceHandle fourth = world.AddInstance(InstanceDesc{.mesh = mesh});
-  VKR_REQUIRE(fourth);
-  VKR_CHECK(world.ObjectHighWater() == 3U);
+  REQUIRE(fourth);
+  CHECK(world.ObjectHighWater() == 3U);
   draw_list.Build(world, view, settings, false);
-  VKR_REQUIRE(draw_list.ItemCount() == 3U);
-  VKR_CHECK(draw_list.Items()[0].active);
-  VKR_CHECK(draw_list.Items()[0].instance_handle == fourth);
-  VKR_CHECK(draw_list.Items()[1].active);
-  VKR_CHECK(draw_list.Items()[2].active);
+  REQUIRE(draw_list.ItemCount() == 3U);
+  CHECK(draw_list.Items()[0].active);
+  CHECK(draw_list.Items()[0].instance_handle == fourth);
+  CHECK(draw_list.Items()[1].active);
+  CHECK(draw_list.Items()[2].active);
 }
 
-VKR_TEST(LocalLightsPackAndPrimaryStaysDirectional) {
+TEST_CASE("LocalLightsPackAndPrimaryStaysDirectional") {
   RenderWorld world;
   LightDesc point;
   point.type = LightType::kPoint;
@@ -209,7 +212,7 @@ VKR_TEST(LocalLightsPackAndPrimaryStaysDirectional) {
   point.intensity = 20.0F;
   point.range = 8.0F;
   const LightHandle point_handle = world.AddLight(point);
-  VKR_REQUIRE(point_handle);
+  REQUIRE(point_handle);
 
   LightDesc spot;
   spot.type = LightType::kSpot;
@@ -221,52 +224,52 @@ VKR_TEST(LocalLightsPackAndPrimaryStaysDirectional) {
   spot.inner_cone_deg = 30.0F;
   spot.outer_cone_deg = 60.0F;
   const LightHandle spot_handle = world.AddLight(spot);
-  VKR_REQUIRE(spot_handle);
+  REQUIRE(spot_handle);
 
   // Non-directional lights must never become the CSM primary light.
-  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
-  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 5.0F, 1e-5F);
+  CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  CHECK((world.PrimaryLight().intensity) == doctest::Approx(5.0F).epsilon(1e-5F));
 
   LightDesc directional;
   directional.direction = {0.0F, 1.0F, 0.0F};
   directional.intensity = 2.5F;
   const LightHandle directional_handle = world.AddLight(directional);
-  VKR_REQUIRE(directional_handle);
-  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
-  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 2.5F, 1e-5F);
+  REQUIRE(directional_handle);
+  CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  CHECK((world.PrimaryLight().intensity) == doctest::Approx(2.5F).epsilon(1e-5F));
   directional.intensity = 4.0F;
   world.UpdateLight(directional_handle, directional);
-  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 4.0F, 1e-5F);
+  CHECK((world.PrimaryLight().intensity) == doctest::Approx(4.0F).epsilon(1e-5F));
 
   GpuLightData packed{};
-  VKR_CHECK(!PackLightData(directional, packed));
+  CHECK(!PackLightData(directional, packed));
 
-  VKR_REQUIRE(PackLightData(point, packed));
-  VKR_CHECK_NEAR(packed.position_range[0], 1.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.position_range[1], 2.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.position_range[2], 3.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.position_range[3], 8.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.color_inner[0], 20.0F, 1e-4F);
-  VKR_CHECK_NEAR(packed.color_inner[1], 10.0F, 1e-4F);
-  VKR_CHECK_NEAR(packed.color_inner[2], 5.0F, 1e-4F);
-  VKR_CHECK(packed.type_params[0] == 0U);
+  REQUIRE(PackLightData(point, packed));
+  CHECK((packed.position_range[0]) == doctest::Approx(1.0F).epsilon(1e-5F));
+  CHECK((packed.position_range[1]) == doctest::Approx(2.0F).epsilon(1e-5F));
+  CHECK((packed.position_range[2]) == doctest::Approx(3.0F).epsilon(1e-5F));
+  CHECK((packed.position_range[3]) == doctest::Approx(8.0F).epsilon(1e-5F));
+  CHECK((packed.color_inner[0]) == doctest::Approx(20.0F).epsilon(1e-4F));
+  CHECK((packed.color_inner[1]) == doctest::Approx(10.0F).epsilon(1e-4F));
+  CHECK((packed.color_inner[2]) == doctest::Approx(5.0F).epsilon(1e-4F));
+  CHECK(packed.type_params[0] == 0U);
 
-  VKR_REQUIRE(PackLightData(spot, packed));
-  VKR_CHECK_NEAR(packed.direction_outer[0], 0.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.direction_outer[1], -1.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.direction_outer[2], 0.0F, 1e-5F);
-  VKR_CHECK_NEAR(packed.direction_outer[3], 0.5F, 1e-5F);        // cos(60 deg)
-  VKR_CHECK_NEAR(packed.color_inner[3], 0.8660254F, 1e-4F);      // cos(30 deg)
-  VKR_CHECK_NEAR(packed.color_inner[2], 18.0F, 1e-4F);
-  VKR_CHECK(packed.type_params[0] == 1U);
+  REQUIRE(PackLightData(spot, packed));
+  CHECK((packed.direction_outer[0]) == doctest::Approx(0.0F).epsilon(1e-5F));
+  CHECK((packed.direction_outer[1]) == doctest::Approx(-1.0F).epsilon(1e-5F));
+  CHECK((packed.direction_outer[2]) == doctest::Approx(0.0F).epsilon(1e-5F));
+  CHECK((packed.direction_outer[3]) == doctest::Approx(0.5F).epsilon(1e-5F));        // cos(60 deg)
+  CHECK((packed.color_inner[3]) == doctest::Approx(0.8660254F).epsilon(1e-4F));      // cos(30 deg)
+  CHECK((packed.color_inner[2]) == doctest::Approx(18.0F).epsilon(1e-4F));
+  CHECK(packed.type_params[0] == 1U);
 
   LightDesc disabled = point;
   disabled.intensity = 0.0F;
-  VKR_CHECK(!PackLightData(disabled, packed));
+  CHECK(!PackLightData(disabled, packed));
 
   world.RemoveLight(directional_handle);
-  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
-  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 5.0F, 1e-5F);  // default directional
+  CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  CHECK((world.PrimaryLight().intensity) == doctest::Approx(5.0F).epsilon(1e-5F));  // default directional
   world.RemoveLight(point_handle);
   world.RemoveLight(spot_handle);
 }

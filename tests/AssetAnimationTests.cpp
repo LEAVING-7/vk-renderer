@@ -1,4 +1,4 @@
-#include "TestHarness.hpp"
+#include <doctest/doctest.h>
 
 #include <filesystem>
 #include <string>
@@ -25,7 +25,7 @@ auto MakeTempDir(const char *name) -> std::filesystem::path {
 
 }  // namespace
 
-VKR_TEST(AssetIdNormalizesPathCaseOnWindowsOnly) {
+TEST_CASE("AssetIdNormalizesPathCaseOnWindowsOnly") {
   const std::filesystem::path dir = MakeTempDir("asset_case");
   const std::filesystem::path source_gltf = CubePath();
   const std::filesystem::path source_bin =
@@ -47,44 +47,44 @@ VKR_TEST(AssetIdNormalizesPathCaseOnWindowsOnly) {
   const AssetId original = assets.LoadModel(original_path.string());
   const AssetId variant = assets.LoadModel(variant_path.string());
 #if defined(_WIN32)
-  VKR_CHECK(original == variant);
+  CHECK(original == variant);
 #else
-  VKR_CHECK(!(original == variant));
+  CHECK(!(original == variant));
 #endif
-  VKR_CHECK(original.Valid());
-  VKR_CHECK(variant.Valid());
+  CHECK(original.Valid());
+  CHECK(variant.Valid());
 }
 
-VKR_TEST(PausedAnimationLeavesManualEditsAlone) {
+TEST_CASE("PausedAnimationLeavesManualEditsAlone") {
   AssetRegistry assets;
   const AssetId cube = assets.LoadModel(CubePath());
-  VKR_REQUIRE(assets.State(cube) == AssetState::kReady);
+  REQUIRE(assets.State(cube) == AssetState::kReady);
   const ModelData *model = assets.Model(cube);
-  VKR_REQUIRE(model != nullptr);
-  VKR_REQUIRE(!model->animations.empty());
+  REQUIRE(model != nullptr);
+  REQUIRE(!model->animations.empty());
 
   World world;
   const entt::entity root = world.InstantiatePrefab(assets, cube);
-  VKR_REQUIRE(root != entt::null);
+  REQUIRE((root != entt::null));
   const PrefabRoot &prefab = world.Registry().get<PrefabRoot>(root);
   const Animation &animation = model->animations.front();
-  VKR_REQUIRE(!animation.channels.empty());
+  REQUIRE(!animation.channels.empty());
 
   AnimationSystem animator;
   animator.Load(world, assets, 0.0F);
-  VKR_REQUIRE(animator.ActiveAsset() == cube);
-  VKR_REQUIRE(animator.State().current == 0);
-  VKR_CHECK(!animator.State().playing);
+  REQUIRE(animator.ActiveAsset() == cube);
+  REQUIRE(animator.State().current == 0);
+  CHECK(!animator.State().playing);
 
   // The first paused update samples the initial pose once.
   animator.Update(0.0, world, assets);
 
   const AnimationChannel &channel = animation.channels.front();
-  VKR_REQUIRE(channel.node >= 0);
+  REQUIRE(channel.node >= 0);
   const auto node_index = static_cast<std::size_t>(channel.node);
-  VKR_REQUIRE(node_index < prefab.node_entities.size());
+  REQUIRE(node_index < prefab.node_entities.size());
   const entt::entity node = prefab.node_entities[node_index];
-  VKR_REQUIRE(world.Registry().valid(node));
+  REQUIRE(world.Registry().valid(node));
 
   LocalTransform &local = world.Registry().get<LocalTransform>(node);
   const glm::vec3 manual_translation(123.0F, 456.0F, 789.0F);
@@ -96,33 +96,35 @@ VKR_TEST(PausedAnimationLeavesManualEditsAlone) {
   // re-dirty the subtree.
   animator.Update(1.0 / 60.0, world, assets);
   TransformSystem{}.Propagate(world);
-  VKR_CHECK_NEAR(local.translation.x, manual_translation.x, 1e-5F);
-  VKR_CHECK_NEAR(local.scale.x, 2.0F, 1e-5F);
-  VKR_CHECK(world.Registry().view<DirtyTransform>().empty());
+  CHECK((local.translation.x) == doctest::Approx(manual_translation.x).epsilon(1e-5F));
+  CHECK((local.scale.x) == doctest::Approx(2.0F).epsilon(1e-5F));
+  CHECK(world.Registry().view<DirtyTransform>().empty());
 
   // Scrubbing time changes the sampled value even while paused.
   animator.State().time = 0.5F;
   animator.Update(0.0, world, assets);
   TransformSystem{}.Propagate(world);
-  VKR_CHECK(local.translation != manual_translation || local.scale != glm::vec3(2.0F, 3.0F, 4.0F));
+  const bool pose_changed =
+      local.translation != manual_translation || local.scale != glm::vec3(2.0F, 3.0F, 4.0F);
+  CHECK(pose_changed);
 }
 
-VKR_TEST(PlayingAnimationAdvancesAndSamples) {
+TEST_CASE("PlayingAnimationAdvancesAndSamples") {
   AssetRegistry assets;
   const AssetId cube = assets.LoadModel(CubePath());
-  VKR_REQUIRE(assets.State(cube) == AssetState::kReady);
+  REQUIRE(assets.State(cube) == AssetState::kReady);
 
   World world;
-  VKR_REQUIRE(world.InstantiatePrefab(assets, cube) != entt::null);
+  REQUIRE((world.InstantiatePrefab(assets, cube) != entt::null));
 
   AnimationSystem animator;
   animator.Load(world, assets, 0.0F);
-  VKR_REQUIRE(animator.State().current >= 0);
+  REQUIRE(animator.State().current >= 0);
   const float before_time = animator.State().time;
   animator.State().playing = true;
   animator.Update(0.25, world, assets);
-  VKR_CHECK(animator.State().time > before_time);
-  VKR_CHECK(animator.State().playing);
+  CHECK(animator.State().time > before_time);
+  CHECK(animator.State().playing);
 }
 
 }  // namespace vkr::test

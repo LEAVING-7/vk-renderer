@@ -1,4 +1,4 @@
-#include "TestHarness.hpp"
+#include <doctest/doctest.h>
 
 #include <algorithm>
 
@@ -17,7 +17,7 @@ auto HasChild(const World &world, entt::entity parent, entt::entity child) -> bo
 
 }  // namespace
 
-VKR_TEST(TransformSystemPropagatesHierarchy) {
+TEST_CASE("TransformSystemPropagatesHierarchy") {
   World world;
   const entt::entity parent = world.CreateEntity("Parent");
   const entt::entity child = world.CreateEntity("Child");
@@ -37,117 +37,117 @@ VKR_TEST(TransformSystemPropagatesHierarchy) {
   world.MarkTransformDirty(parent);
 
   TransformSystem{}.Propagate(world);
-  VKR_CHECK(world.Registry().view<DirtyTransform>().empty());
+  CHECK(world.Registry().view<DirtyTransform>().empty());
 
   const glm::vec4 child_origin = world.WorldMatrix(child) * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F);
-  VKR_CHECK_NEAR(child_origin.x, 1.0F, 1e-5F);
-  VKR_CHECK_NEAR(child_origin.y, 2.0F, 1e-5F);
+  CHECK((child_origin.x) == doctest::Approx(1.0F).epsilon(1e-5F));
+  CHECK((child_origin.y) == doctest::Approx(2.0F).epsilon(1e-5F));
   const glm::vec4 grandchild_origin =
       world.WorldMatrix(grandchild) * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F);
-  VKR_CHECK_NEAR(grandchild_origin.x, 1.0F, 1e-5F);
-  VKR_CHECK_NEAR(grandchild_origin.y, 2.0F, 1e-5F);
-  VKR_CHECK_NEAR(grandchild_origin.z, 3.0F, 1e-5F);
+  CHECK((grandchild_origin.x) == doctest::Approx(1.0F).epsilon(1e-5F));
+  CHECK((grandchild_origin.y) == doctest::Approx(2.0F).epsilon(1e-5F));
+  CHECK((grandchild_origin.z) == doctest::Approx(3.0F).epsilon(1e-5F));
 
   // Only the dirty subtree is recomputed; the parent change must propagate to
   // descendants marked dirty by MarkTransformDirty.
   parent_local.translation = {5.0F, 0.0F, 0.0F};
   world.Registry().get<LocalTransform>(parent) = parent_local;
   world.MarkTransformDirty(parent);
-  VKR_CHECK(world.Registry().all_of<DirtyTransform>(grandchild));
+  CHECK(world.Registry().all_of<DirtyTransform>(grandchild));
   TransformSystem{}.Propagate(world);
   const glm::vec4 moved =
       world.WorldMatrix(grandchild) * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F);
-  VKR_CHECK_NEAR(moved.x, 5.0F, 1e-5F);
-  VKR_CHECK_NEAR(moved.y, 2.0F, 1e-5F);
-  VKR_CHECK_NEAR(moved.z, 3.0F, 1e-5F);
+  CHECK((moved.x) == doctest::Approx(5.0F).epsilon(1e-5F));
+  CHECK((moved.y) == doctest::Approx(2.0F).epsilon(1e-5F));
+  CHECK((moved.z) == doctest::Approx(3.0F).epsilon(1e-5F));
 }
 
-VKR_TEST(SetParentRejectsCycles) {
+TEST_CASE("SetParentRejectsCycles") {
   World world;
   const entt::entity a = world.CreateEntity("a");
   const entt::entity b = world.CreateEntity("b");
   const entt::entity c = world.CreateEntity("c");
   world.SetParent(b, a);
   world.SetParent(c, b);
-  VKR_REQUIRE(HasChild(world, a, b));
-  VKR_REQUIRE(HasChild(world, b, c));
+  REQUIRE(HasChild(world, a, b));
+  REQUIRE(HasChild(world, b, c));
 
   // a is an ancestor of c: parenting a under c must be rejected.
   world.SetParent(a, c);
-  VKR_CHECK(!world.Registry().all_of<Parent>(a));
-  VKR_CHECK(!HasChild(world, c, a));
+  CHECK(!world.Registry().all_of<Parent>(a));
+  CHECK(!HasChild(world, c, a));
 
   // b is an ancestor of c: parenting b under c must be rejected.
   world.SetParent(b, c);
   const Parent *b_parent = world.Registry().try_get<Parent>(b);
-  VKR_REQUIRE(b_parent != nullptr);
-  VKR_CHECK(b_parent->value == a);
-  VKR_CHECK(!HasChild(world, c, b));
+  REQUIRE(b_parent != nullptr);
+  CHECK(b_parent->value == a);
+  CHECK(!HasChild(world, c, b));
 
   // Self-parenting is rejected as well.
   world.SetParent(c, c);
   const Parent *c_parent = world.Registry().try_get<Parent>(c);
-  VKR_REQUIRE(c_parent != nullptr);
-  VKR_CHECK(c_parent->value == b);
+  REQUIRE(c_parent != nullptr);
+  CHECK(c_parent->value == b);
 
   // The hierarchy must remain acyclic for dirty propagation and destruction.
   world.Registry().get<LocalTransform>(a).translation = {1.0F, 2.0F, 3.0F};
   world.MarkTransformDirty(a);
   TransformSystem{}.Propagate(world);
-  VKR_CHECK(world.Registry().valid(a));
-  VKR_CHECK(world.Registry().valid(b));
-  VKR_CHECK(world.Registry().valid(c));
+  CHECK(world.Registry().valid(a));
+  CHECK(world.Registry().valid(b));
+  CHECK(world.Registry().valid(c));
   world.DestroyEntity(a);
-  VKR_CHECK(!world.Registry().valid(a));
-  VKR_CHECK(!world.Registry().valid(b));
-  VKR_CHECK(!world.Registry().valid(c));
+  CHECK(!world.Registry().valid(a));
+  CHECK(!world.Registry().valid(b));
+  CHECK(!world.Registry().valid(c));
 }
 
-VKR_TEST(SetParentMovesChildBetweenParents) {
+TEST_CASE("SetParentMovesChildBetweenParents") {
   World world;
   const entt::entity p1 = world.CreateEntity("p1");
   const entt::entity p2 = world.CreateEntity("p2");
   const entt::entity child = world.CreateEntity("child");
   world.SetParent(child, p1);
-  VKR_CHECK(HasChild(world, p1, child));
+  CHECK(HasChild(world, p1, child));
 
   world.SetParent(child, p2);
-  VKR_CHECK(!HasChild(world, p1, child));
-  VKR_CHECK(HasChild(world, p2, child));
+  CHECK(!HasChild(world, p1, child));
+  CHECK(HasChild(world, p2, child));
   const Parent *parent = world.Registry().try_get<Parent>(child);
-  VKR_REQUIRE(parent != nullptr);
-  VKR_CHECK(parent->value == p2);
+  REQUIRE(parent != nullptr);
+  CHECK(parent->value == p2);
 
   const Parent *p1_parent = world.Registry().try_get<Parent>(p1);
-  VKR_CHECK(p1_parent == nullptr);
+  CHECK(p1_parent == nullptr);
 }
 
-VKR_TEST(VisibilityInheritsAndDestroyRemovesSubtree) {
+TEST_CASE("VisibilityInheritsAndDestroyRemovesSubtree") {
   World world;
   const entt::entity root = world.CreateEntity("root");
   const entt::entity child = world.CreateEntity("child");
   world.SetParent(child, root);
-  VKR_CHECK(world.EffectiveVisible(root));
-  VKR_CHECK(world.EffectiveVisible(child));
+  CHECK(world.EffectiveVisible(root));
+  CHECK(world.EffectiveVisible(child));
 
   world.SetVisible(root, false);
-  VKR_CHECK(!world.EffectiveVisible(root));
-  VKR_CHECK(!world.EffectiveVisible(child));
+  CHECK(!world.EffectiveVisible(root));
+  CHECK(!world.EffectiveVisible(child));
 
   world.SetVisible(root, true);
-  VKR_CHECK(world.EffectiveVisible(root));
+  CHECK(world.EffectiveVisible(root));
   world.SetVisible(child, false);
-  VKR_CHECK(world.EffectiveVisible(root));
-  VKR_CHECK(!world.EffectiveVisible(child));
+  CHECK(world.EffectiveVisible(root));
+  CHECK(!world.EffectiveVisible(child));
 
   const entt::entity sibling = world.CreateEntity("sibling");
   world.SetParent(sibling, root);
   world.DestroyEntity(child);
-  VKR_CHECK(!world.Registry().valid(child));
-  VKR_CHECK(world.Registry().valid(root));
-  VKR_CHECK(world.Registry().valid(sibling));
-  VKR_CHECK(!HasChild(world, root, child));
-  VKR_CHECK(HasChild(world, root, sibling));
+  CHECK(!world.Registry().valid(child));
+  CHECK(world.Registry().valid(root));
+  CHECK(world.Registry().valid(sibling));
+  CHECK(!HasChild(world, root, child));
+  CHECK(HasChild(world, root, sibling));
 }
 
 }  // namespace vkr::test
