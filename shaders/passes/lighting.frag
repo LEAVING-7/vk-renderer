@@ -25,7 +25,9 @@ void main() {
         return;
     }
 
-    // Reconstruct world position from depth (Vulkan NDC z in [0,1]).
+    // Reconstruct world position from depth (Vulkan NDC z in [0,1]). The
+    // projection carries the Vulkan Y flip (MatPerspective negates proj[1][1]),
+    // so clip-space y is -1 at the top row: ndc.y grows downward here.
     const vec2 ndc = vec2(2.0 * (float(pixel.x) + 0.5) / frame.viewport_size.x - 1.0,
                           2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y - 1.0);
     const vec4 world4 = camera.inv_view_proj * vec4(ndc, depth, 1.0);

@@ -20,6 +20,7 @@ float InterleavedGradientNoise(int x, int y) {
 }
 
 vec3 WorldPosition(ivec2 pixel, float depth) {
+    // Vulkan NDC with the projection Y flip: clip y is -1 at the top row.
     const vec2 ndc = vec2(2.0 * (float(pixel.x) + 0.5) / frame.viewport_size.x - 1.0,
                           2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y - 1.0);
     const vec4 world = camera.inv_view_proj * vec4(ndc, depth, 1.0);
@@ -68,6 +69,7 @@ void main() {
             continue;
         }
         const vec2 ndc = clip.xy / clip.w;
+        // Framebuffer uv with origin at the top row (matches the Y-flipped VP).
         const vec2 uv = ndc * 0.5 + 0.5;
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             continue;

@@ -10,6 +10,31 @@
 #include <glm/gtc/quaternion.hpp>
 
 namespace vkr {
+namespace {
+
+// Orbit zooming must scale the depth planes with distance: asset cameras often
+// ship znear=0.01/zfar=1000, whose depth resolution at distance D degrades as
+// D^2/znear and makes overlapping surfaces quantize to equal depth (flicker).
+// FPS keeps the asset planes since it can approach geometry arbitrarily.
+auto EffectiveNearPlane(const CameraState &camera) -> float {
+  float near_plane = camera.znear;
+  if (camera.mode == CameraMode::kOrbit && std::isfinite(camera.distance) &&
+      camera.distance > 0.0F) {
+    near_plane = std::max(near_plane, camera.distance * 0.005F);
+  }
+  return near_plane;
+}
+
+auto EffectiveFarPlane(const CameraState &camera) -> float {
+  float far_plane = camera.zfar;
+  if (camera.mode == CameraMode::kOrbit && std::isfinite(camera.distance) &&
+      camera.distance > 0.0F) {
+    far_plane = std::max(far_plane, camera.distance * 4.0F);
+  }
+  return std::max(far_plane, EffectiveNearPlane(camera) * 10.0F);
+}
+
+}  // namespace
 
 void CameraController::InitFromWorld(const World &world, const AssetRegistry &assets,
                                      entt::entity camera_entity) {
@@ -107,8 +132,8 @@ void CameraController::SyncToWorld(World &world, entt::entity camera_entity) con
   CameraComponent &camera = world.Registry().get_or_emplace<CameraComponent>(camera_entity);
   camera.valid = true;
   camera.yfov = camera_.fov_y;
-  camera.znear = camera_.znear;
-  camera.zfar = camera_.zfar;
+  camera.znear = EffectiveNearPlane(camera_);
+  camera.zfar = EffectiveFarPlane(camera_);
   world.MarkTransformDirty(camera_entity);
 }
 
@@ -276,7 +301,8 @@ auto CameraController::ViewMatrix() const -> glm::mat4 {
 }
 
 auto CameraController::ProjectionMatrix(float aspect) const -> glm::mat4 {
-  return MatPerspective(camera_.fov_y, aspect, camera_.znear, camera_.zfar);
+  return MatPerspective(camera_.fov_y, aspect, EffectiveNearPlane(camera_),
+                        EffectiveFarPlane(camera_));
 }
 
 auto BuildRenderView(const World &world, entt::entity camera_entity, float aspect) -> RenderView {
