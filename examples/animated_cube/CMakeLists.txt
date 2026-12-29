@@ -3,10 +3,10 @@
 # download). Use the Animation window to play/scrub it, or --anim-time <t>
 # to start at a fixed pose. An explicit --model argument overrides the
 # preset default at runtime.
-add_executable(animated_cube "${CMAKE_CURRENT_SOURCE_DIR}/../../src/app/SdlMain.cpp")
+add_executable(animated_cube "${CMAKE_CURRENT_SOURCE_DIR}/../../apps/viewer/SdlMain.cpp")
 target_compile_definitions(animated_cube PRIVATE
     "VKR_DEFAULT_MODEL_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/cube.gltf\"")
-target_link_libraries(animated_cube PRIVATE vkr_renderer)
+target_link_libraries(animated_cube PRIVATE vkr_viewer)
 vkwrap_apply_options(animated_cube)
 if(TARGET KTX::ktx)
     add_custom_command(TARGET animated_cube POST_BUILD

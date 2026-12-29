@@ -1,0 +1,333 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "asset/ModelData.hpp"
+#include "asset/TextureLoader.hpp"
+#include "gpu/GpuCommon.hpp"
+#include "core/Handle.hpp"
+#include "gpu/BindlessResources.hpp"
+#include "gpu/DeletionQueue.hpp"
+#include "gpu/MaterialTable.hpp"
+#include "render/ShaderLayout.hpp"
+#include "vkw/Allocator.hpp"
+#include "vkw/Device.hpp"
+
+#include <volk.h>
+
+#include <glm/glm.hpp>
+
+namespace vkr {
+
+class GpuContext;
+
+// Uploaded texture (image + view + sampler) plus its bindless handles.
+struct GpuTexture {
+  vkw::Image image;
+  vkw::ImageView view;
+  vkw::Sampler sampler;
+  bool valid = false;
+  BindlessResources::SampledHandle bindless_image{};
+  BindlessResources::SamplerHandle bindless_sampler{};
+
+  [[nodiscard]]
+  auto BindlessImageIndex() const -> std::uint32_t {
+    return bindless_image ? bindless_image.index : 0U;
+  }
+
+  [[nodiscard]]
+  auto BindlessSamplerIndex() const -> std::uint32_t {
+    return bindless_sampler ? bindless_sampler.index : 0U;
+  }
+};
+
+struct MeshTag {};
+struct MaterialTag {};
+struct TextureTag {};
+struct InstanceTag {};
+struct LightTag {};
+
+using MeshHandle = Handle<MeshTag>;
+using MaterialHandle = Handle<MaterialTag>;
+using TextureHandle = Handle<TextureTag>;
+using InstanceHandle = Handle<InstanceTag>;
+using LightHandle = Handle<LightTag>;
+
+// Renderer-facing resource descriptions. They contain only asset/CPU data and
+// handles; render never sees world entities or asset registry internals.
+
+struct MaterialDesc {
+  float base_color[4] = {1.0F, 1.0F, 1.0F, 1.0F};
+  float emissive[3] = {0.0F, 0.0F, 0.0F};
+  float metallic = 1.0F;
+  float roughness = 1.0F;
+  float alpha_cutoff = 0.5F;
+  float normal_scale = 1.0F;
+  float dielectric_f0[3] = {0.04F, 0.04F, 0.04F};
+  float clearcoat = 0.0F;
+  float clearcoat_roughness = 0.0F;
+  float occlusion_strength = 1.0F;
+  AlphaMode alpha_mode = AlphaMode::kOpaque;
+  bool double_sided = false;
+  bool unlit = false;
+  TextureHandle base_texture{};
+  TextureHandle metalrough_texture{};
+  TextureHandle normal_texture{};
+  TextureHandle emissive_texture{};
+  TextureHandle occlusion_texture{};
+};
+
+// One primitive inside MeshDesc. `first_index` is relative to the mesh's own
+// index array (indices are rebased into the shared arena when committed).
+struct MeshPrimitiveDesc {
+  std::uint32_t first_index = 0;
+  std::uint32_t index_count = 0;
+  MaterialHandle material{};
+  float bounds_min[3] = {};
+  float bounds_max[3] = {};
+  bool has_bounds = false;
+  bool excluded_from_fit = false;
+};
+
+struct MeshDesc {
+  std::span<const Vertex> vertices;
+  std::span<const std::uint32_t> indices;
+  std::span<const MeshPrimitiveDesc> primitives;
+};
+
+struct InstanceDesc {
+  MeshHandle mesh{};
+  MaterialHandle material_override{};
+  glm::mat4 transform{1.0F};
+  bool visible = true;
+};
+
+struct LightDesc {
+  glm::vec3 direction{0.368F, 0.819F, 0.439F};  // direction from surface towards the light
+  glm::vec3 color{1.0F, 1.0F, 1.0F};
+  float intensity = 5.0F;
+};
+
+// Renderer-side scene: owns uploaded meshes (combined vertex/index arena),
+// textures, per-material global table entries, instances, lights, and the
+// persistent object/visibility buffers consumed by GPU culling. It knows
+// nothing about ECS entities or the asset registry; RenderSync translates
+// world state into the handle-based API below.
+class RenderWorld final {
+ public:
+  static constexpr std::uint32_t kFrameSlots = 2;
+  static constexpr std::uint32_t kVisibilityBufferCount = 2;
+
+  RenderWorld() = default;
+  RenderWorld(const RenderWorld &) = delete;
+  auto operator=(const RenderWorld &) -> RenderWorld & = delete;
+  ~RenderWorld();
+
+  auto Init(GpuContext &context) -> bool;
+  void Shutdown();
+
+  // --- Resource creation / destruction ------------------------------------
+  auto CreateTexture(const TextureData &data, const Sampler &sampler) -> TextureHandle;
+  void DestroyTexture(TextureHandle handle, std::uint64_t retire_timeline_value);
+
+  auto CreateMaterial(const MaterialDesc &desc) -> MaterialHandle;
+  void DestroyMaterial(MaterialHandle handle, std::uint64_t retire_timeline_value);
+
+  auto CreateMesh(const MeshDesc &desc) -> MeshHandle;
+  void DestroyMesh(MeshHandle handle, std::uint64_t retire_timeline_value);
+
+  // --- Instances ----------------------------------------------------------
+  auto AddInstance(const InstanceDesc &desc) -> InstanceHandle;
+  void SetTransform(InstanceHandle handle, const glm::mat4 &transform);
+  void SetVisible(InstanceHandle handle, bool visible);
+  void SetMaterialOverride(InstanceHandle handle, MaterialHandle material);
+  void Remove(InstanceHandle handle, std::uint64_t retire_timeline_value);
+
+  // --- Lights -------------------------------------------------------------
+  auto AddLight(const LightDesc &desc) -> LightHandle;
+  void UpdateLight(LightHandle handle, const LightDesc &desc);
+  void RemoveLight(LightHandle handle);
+  [[nodiscard]]
+  auto PrimaryLight() const -> const LightDesc &;
+
+  // Uploads any pending mesh arena rebuilds / texture uploads and flushes the
+  // uploader. Call once before recording a frame.
+  auto Commit(std::uint64_t retire_timeline_value) -> bool;
+
+  // Reclaims object-slot reuse batches whose timeline value completed.
+  void CollectGarbage(std::uint64_t completed_timeline_value);
+
+  // --- Per-frame GPU buffers ---------------------------------------------
+  auto EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator &allocator,
+                            DeletionQueue &deletion, std::uint32_t capacity,
+                            std::uint64_t retire_timeline_value) -> bool;
+  auto WriteInstances(std::uint32_t slot, std::span<const InstanceData> instances) -> bool;
+  auto WriteCullItems(std::uint32_t slot, std::span<const CullItem> items) -> bool;
+
+  [[nodiscard]]
+  auto ObjectCapacity() const -> std::uint32_t {
+    return object_capacity_;
+  }
+
+  [[nodiscard]]
+  auto ObjectHighWater() const -> std::uint32_t {
+    return object_high_water_;
+  }
+
+  [[nodiscard]]
+  auto InstanceAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots
+               ? static_cast<std::uint64_t>(object_buffers_.instances[slot].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto CullItemAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots
+               ? static_cast<std::uint64_t>(object_buffers_.cull_items[slot].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto VisibilityAddress(std::uint32_t index) const -> std::uint64_t {
+    return index < kVisibilityBufferCount
+               ? static_cast<std::uint64_t>(object_buffers_.visibility[index].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto VisibilityBuffer(std::uint32_t index) const -> const vkw::Buffer & {
+    return object_buffers_.visibility[index < kVisibilityBufferCount ? index : 0];
+  }
+
+  // --- Accessors used by DrawList / passes --------------------------------
+  struct GpuMaterialInfo {
+    AlphaMode alpha_mode = AlphaMode::kOpaque;
+    bool double_sided = false;
+    std::uint32_t table_index = 0;
+  };
+
+  struct GpuMeshPrimitive {
+    std::uint32_t first_index = 0;  // relative to the mesh's index array
+    std::uint32_t index_count = 0;
+    MaterialHandle material{};
+    float bounds_min[3] = {};
+    float bounds_max[3] = {};
+    bool has_bounds = false;
+    bool excluded_from_fit = false;
+  };
+
+  struct MeshSlot {
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<GpuMeshPrimitive> primitives;
+    std::uint32_t vertex_offset = 0;
+    std::uint32_t index_offset = 0;
+    float bounds_min[3] = {};
+    float bounds_max[3] = {};
+    bool has_bounds = false;
+  };
+
+  struct InstanceSlot {
+    MeshHandle mesh{};
+    MaterialHandle material_override{};
+    glm::mat4 transform{1.0F};
+    bool visible = true;
+    std::vector<std::uint32_t> object_slots;
+  };
+
+  [[nodiscard]]
+  auto Ready() const -> bool {
+    return static_cast<bool>(vertex_buffer_) && static_cast<bool>(index_buffer_);
+  }
+
+  [[nodiscard]]
+  auto VertexBuffer() const -> const vkw::Buffer & {
+    return vertex_buffer_;
+  }
+
+  [[nodiscard]]
+  auto IndexBuffer() const -> const vkw::Buffer & {
+    return index_buffer_;
+  }
+
+  [[nodiscard]]
+  auto Materials() -> HandleTable<MaterialTag, GpuMaterialInfo> & {
+    return materials_;
+  }
+
+  [[nodiscard]]
+  auto Materials() const -> const HandleTable<MaterialTag, GpuMaterialInfo> & {
+    return materials_;
+  }
+
+  [[nodiscard]]
+  auto Meshes() const -> const HandleTable<MeshTag, MeshSlot> & {
+    return meshes_;
+  }
+
+  [[nodiscard]]
+  auto Instances() const -> const HandleTable<InstanceTag, InstanceSlot> & {
+    return instances_;
+  }
+
+  [[nodiscard]]
+  auto MaterialTableIndex(MaterialHandle handle) const -> std::uint32_t;
+
+  // World-space bounds of all visible instance geometry (used for shadow
+  // cascade fitting and camera framing).
+  auto ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max, bool exclude_from_fit) const
+      -> bool;
+
+  [[nodiscard]]
+  auto PendingTextureCount() const -> std::size_t {
+    return textures_.Slots().size();
+  }
+
+ private:
+  struct ObjectBuffers {
+    std::array<vkw::Buffer, kFrameSlots> instances;
+    std::array<vkw::Buffer, kFrameSlots> cull_items;
+    std::array<vkw::Buffer, kVisibilityBufferCount> visibility;
+  };
+
+  struct PendingSlotFree {
+    std::uint64_t timeline_value = 0;
+    std::vector<std::uint32_t> slots;
+  };
+
+  auto UploadTexture(const TextureData &data, const Sampler &sampler) -> GpuTexture;
+  auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture) -> bool;
+  auto AllocateObjectSlot() -> std::uint32_t;
+  void ReleaseObjectSlotsNow(std::vector<std::uint32_t> slots);
+
+  GpuContext *context_ = nullptr;
+
+  HandleTable<TextureTag, GpuTexture> textures_;
+  HandleTable<MaterialTag, GpuMaterialInfo> materials_;
+  HandleTable<MeshTag, MeshSlot> meshes_;
+  HandleTable<InstanceTag, InstanceSlot> instances_;
+  HandleTable<LightTag, LightDesc> lights_;
+
+  GpuTexture dummy_srgb_;
+  GpuTexture dummy_linear_;
+  GpuTexture dummy_black_;
+  GpuTexture dummy_normal_;
+
+  vkw::Buffer vertex_buffer_;
+  vkw::Buffer index_buffer_;
+  std::vector<vkw::Buffer> pending_staging_;
+  bool arena_dirty_ = false;
+  bool pending_uploads_ = false;
+
+  ObjectBuffers object_buffers_;
+  std::uint32_t object_capacity_ = 0;
+  std::uint32_t object_high_water_ = 0;
+  std::vector<std::uint32_t> free_object_slots_;
+  std::vector<PendingSlotFree> pending_slot_frees_;
+};
+
+}  // namespace vkr

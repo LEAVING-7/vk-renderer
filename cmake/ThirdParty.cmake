@@ -52,7 +52,20 @@ find_program(VKWRAP_GLSLANG_VALIDATOR glslangValidator
     REQUIRED)
 include("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkwrap/cmake/ShaderCompiler.cmake")
 
-# --- Third-party: zlib (static, feeds libspng), libspng, cgltf, ImGui ------
+# --- Third-party: zlib (static, feeds libspng), libspng, cgltf, ImGui, EnTT --
+# All five are pinned git submodules under third_party/ (see .gitmodules).
+foreach(dep cgltf glm libspng imgui zlib entt)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${dep}")
+        message(FATAL_ERROR
+            "third_party/${dep} submodule is not initialized. Run:\n"
+            "  git submodule update --init --recursive")
+    endif()
+endforeach()
+
+# EnTT is header-only (ECS world).
+add_library(entt INTERFACE)
+target_include_directories(entt SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src")
+target_compile_features(entt INTERFACE cxx_std_17)
 # All four are pinned git submodules under third_party/ (see .gitmodules).
 foreach(dep cgltf glm libspng imgui zlib)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${dep}")

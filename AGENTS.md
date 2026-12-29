@@ -5,33 +5,92 @@
 
 ## 项目定位
 
-基于 `vkwrap`（Vulkan 1.4 薄封装）的 glTF 渲染器：SDL3 窗口 + swapchain +
-深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、Dear
-ImGui 调试 UI。渲染管线为 Deferred + Forward 透明 + 正式 IBL + 级联阴影 +
-屏幕空间 AO + ACES/sRGB tonemap，并带 compute 视锥剔除与 Hi-Z 遮挡剔除。
+基于 `vkwrap`（Vulkan 1.4 薄封装）的 3D 渲染器 / 游戏引擎骨架：SDL3 窗口 +
+swapchain + 深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、
+EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + Forward 透明 +
+正式 IBL + 级联阴影 + 屏幕空间 AO + ACES/sRGB tonemap，并带 compute 视锥剔除与
+两阶段 Hi-Z 遮挡剔除。
 
-- 静态库 `vkr_renderer` 按层拆分：
-  - `platform/`：`Window`（SDL 窗口与像素尺寸）、`FileMapping`、`Screenshot`。
-  - `gpu/`：`GpuContext`（实例/设备/表面/分配器/上传器 + 全局 bindless 与材质表 +
-    IBL 预计算 + 删除队列）、`FrameLoop`（swapchain、FrameSync、命令池）、
-    `DeletionQueue`（按 timeline 延迟销毁）、`BindlessResources`/`SlotPool`、
-    `GpuProfiler`、`EnvironmentBaker`（GPU 烘焙）、`MaterialTable`（全局 BDA 材质表）。
-  - `asset/`：`ModelData`（不可变资产）、`GltfLoader`、`TextureLoader`、
-    `EnvironmentBaker`（程序化环境与 SH9 系数，纯 CPU，不含 Vulkan 对象）。
-  - `scene/`：`Scene`（SoA 运行时实例/世界矩阵脏缓存）、`Transform`、`Light`、
-    `CameraController`、`AnimationPlayer`。
-  - `render/`：`Renderer`、`RenderScene`（场景 GPU 资源）、`RenderTargets`（含 Hi-Z
-    mip 链）、`FrameResources`、`DrawList`、`PassLayouts`、`ShadowCascades`、`Capture`，
-    以及 `passes/` 下的普通类 pass（无虚基类）。
-  - `ui/`：`DebugUi*`。
-  - `app/`：`Application`（组合根，持有窗口/上下文/模型/场景/相机/动画/UI）、
-    `Options`、`InputRouter`、`SdlMain.cpp`。
-- `src/app/SdlMain.cpp` 只定义 `SDL_MAIN_USE_CALLBACKS` 入口并把四个 SDL 回调转发给
-  `vkr::Application`；`SDL_Init(SDL_INIT_VIDEO)` 由该入口负责，其余模块假设视频子系统
-  已初始化。SDL main 脚手架与渲染器完全隔离，不提供传统 `main()`。
-- 顶层 `vk_renderer` 是通用 glTF 查看器（`--model <path>` 必填，可用
-  `--no-ui` 隐藏调试界面）；`examples/vintage_car`、`examples/veach_ajar`、
-  `examples/animated_cube` 调用同一渲染器库，通过 `VKR_DEFAULT_MODEL_PATH` 预设场景。
+架构按游戏引擎模块拆分，每个模块一个静态库，依赖方向由 CMake 强制：
+
+```
+  games/sample      apps/viewer + editor
+        \            /
+            runtime                 主循环、模块装配
+   /     /     |      \       \
+  world       animation  input   (后续: physics/audio/script)
+   |
+  render ── asset
+   |         |
+  gpu      platform
+     \      /
+       core
+```
+
+- `vkr_core`：`Log`、`MathUtil`、`Handle`（带 generation 的句柄表）、`Stats`
+  （`FrameStats` / `PassTimings`）。
+- `vkr_platform`：`Window`（SDL 窗口与像素尺寸/DPI）、`FileMapping`。
+- `vkr_asset`：`AssetId`（稳定 ID，模型路径哈希 + 子资产派生）、`AssetRegistry`
+  （同步/工作线程异步加载、状态 Loading/Ready/Failed、纹理解码缓存）、`ModelData`
+  （不可变资产，按 mesh 各自持有顶点/索引）、`GltfLoader`、`TextureLoader`、
+  `EnvironmentBaker`（程序化环境与 SH9，纯 CPU）。不依赖 Vulkan 对象/GPU 库。
+- `vkr_gpu`：`GpuContext`（实例/设备/表面/分配器/上传器 + 全局 bindless 与材质表 +
+  IBL 预计算 + 删除队列）、`FrameLoop`（swapchain、FrameSync、命令池）、
+  `DeletionQueue`（按 timeline 延迟销毁）、`BindlessResources`/`SlotPool`、
+  `GpuProfiler`、`EnvironmentBaker`（GPU 烘焙）、`MaterialTable`（全局 BDA 材质表）、
+  `Screenshot`（截图层配置）、`GpuCommon`（格式常量/HostBufferDesc）。
+- `vkr_render`：只依赖 `gpu` / `asset` 数据类型 / `core`，**不依赖 SDL、world、编辑器**：
+  - `RenderWorld`：渲染器侧场景，提供 `CreateMesh` / `CreateMaterial` /
+    `CreateTexture` / `AddInstance` / `Remove` / `AddLight` 等句柄 API；内部维护共享
+    vertex/index arena、逐纹理 bindless 槽位、逐材质表项、稳定 object slot 的持久化
+    object buffer（`InstanceData` + `CullItem` 双缓冲）与 ping-pong 可见性 buffer。
+  - `Renderer`：只接收 `FrameInput`（`RenderView`、extent、时间、`RenderSettings`、
+    通用 `RenderOverlay*`、outline 的 `InstanceHandle` 列表）并接收 `RenderWorld&`；
+    不持有 `Scene`/ECS，不构建 UI。
+  - `RenderView`/`RenderTypes`：view/projection/eye/near/far 与 `RenderSettings`、
+    `RenderTargetHandle` 等渲染接口类型。
+  - `Overlay`：`RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现它）。
+  - `RenderTargets`（含 Hi-Z mip 链）、`FrameResources`、`DrawList`、`PassLayouts`、
+    `ShadowCascades`、`Capture`，`passes/` 下普通类 pass（无虚基类）与内部头。
+  - 渲染子 pass 使用 `RenderWorld` 的单一共享 vertex/index arena；mesh 增删由
+    `RenderWorld::Commit` 合并重建并通过 `Uploader` 上传，旧 buffer 走删除队列。
+- `vkr_world`：EnTT ECS 世界与渲染桥：
+  - `Components.hpp`：`StableId`、`Name`、`LocalTransform`、`WorldTransform`、
+    `Parent`/`Children`、`Visibility`、`DirtyTransform`、`MeshRenderer`
+    （`AssetId mesh` + 可选 `AssetId material` 覆盖）、`RenderProxy`
+    （运行时 `InstanceHandle`，不存盘）、`PrefabRoot`/`PrefabNode`、
+    `CameraComponent`、`DirectionalLight`。
+  - `World`：实体创建/销毁、glTF prefab 实例化（根实体 + 节点实体树 + 动画节点映射）、
+    pose 重置、可见性继承、世界包围盒；`entt::entity` 只在运行时使用，存档用 `StableId`。
+  - `TransformSystem`：只处理带 `DirtyTransform` 的子树，按深度排序父先子后更新。
+  - `RenderSync`：world → render 的唯一通道；按资产懒创建纹理/材质/mesh，为
+    `MeshRenderer` 实体创建/更新/销毁 `RenderWorld` 实例和 `RenderProxy`，同步方向光，
+    采集选中子树 outline 句柄，模型资产卸载后经时间线延迟释放 GPU 资源。
+  - `Serialization`：版本化文本场景格式 `.vkrscene`（prefab 路径 + root TRS +
+    方向光；未知字段忽略、缺失字段默认）。
+- `vkr_animation`：`AnimationSystem` 驱动 `PrefabRoot` 的节点实体（glTF 动画通道按节点
+  索引映射到实体），采样写入 `LocalTransform` 并标脏。
+- `vkr_input`：`InputState` / `InputRouter`，把 SDL 事件映射为 gameplay `Action`
+  （WASD/QE/Shift/C/F1）与指针状态；不依赖编辑器；`ConsumeForStep` 保证按下/释放
+  边沿只被固定步消费一次。
+- `vkr_runtime`：`Engine`（组合根：Window/GpuContext/AssetRegistry/World/
+  RenderWorld/Renderer/AnimationSystem/TransformSystem/RenderSync；固定步长累加器 +
+  可变帧率渲染；`BeginFrame` → `SyncScene` → `Render`）、`CameraController`/
+  `CameraState`（轨道/FPS 相机；每帧把位姿写入相机实体的 `LocalTransform` +
+  `CameraComponent`，`BuildRenderView` 从相机组件生成 `RenderView`）。
+- `vkr_editor`：`DebugUi*`（Scene 层级树/Inspector/Animation/Debug/Perf 窗口，
+  直接编辑 ECS 组件与设置；资产列表带 unload 按钮）与 `ImGuiOverlay`
+  （实现 `render::RenderOverlay`，动态渲染 ImGui draw data）。游戏目标不链接此库。
+- `vkr_viewer` + `vk_renderer`：查看器/编辑器组合根 `Application`（Engine + editor +
+  InputRouter + CameraController），`Options`、`SdlMain.cpp`。
+- `games/sample`：只链接 engine 模块（不含 editor）的最小示例游戏，演示 EnTT prefab、
+  固定步 gameplay system 和渲染。
+- `examples/vintage_car`、`examples/veach_ajar`、`examples/animated_cube`：调用
+  `vkr_viewer`，通过 `VKR_DEFAULT_MODEL_PATH` 预设场景；显式 `--model` 可覆盖。
+
+`apps/viewer/SdlMain.cpp` 只定义 `SDL_MAIN_USE_CALLBACKS` 入口并把四个 SDL 回调转发给
+`vkr::Application`；`SDL_Init(SDL_INIT_VIDEO)` 由该入口负责，其余模块假设视频子系统
+已初始化。SDL main 脚手架与渲染器/引擎隔离，不提供传统 `main()`。
 
 ## Submodule
 
@@ -46,6 +105,7 @@ ImGui 调试 UI。渲染管线为 Deferred + Forward 透明 + 正式 IBL + 级�
 | `third_party/libspng` | `https://github.com/randy408/libspng.git` | `8dc9b96` |
 | `third_party/zlib` | `https://github.com/madler/zlib.git` | `3a4e515` |
 | `third_party/imgui` | `https://github.com/ocornut/imgui.git` | `db0f247`（1.93.2 WIP） |
+| `third_party/entt` | `https://github.com/skypjack/entt.git` | `v3.15.0`（`d4014c7`） |
 
 KTX 不使用子模块：通过 `find_package(KTX)` 使用本机安装的 KTX-Software
 CMake 包（默认提示路径 `D:/MyPrograms/KTX-Software`，可用 `KTX_DIR` 缓存变量
@@ -58,22 +118,22 @@ git submodule update --init --recursive
 ```
 
 zlib 与 libspng 是静态自建目标（`ZLIB::ZLIBSTATIC` + 手动 `spng` 目标，
-不用 libspng 自带 CMake 的系统 ZLIB `find_package`），glm/cgltf/imgui 为
-INTERFACE/静态目标在顶层 CMakeLists 定义。
+不用 libspng 自带 CMake 的系统 ZLIB `find_package`）；glm/cgltf/entt 为
+INTERFACE 目标，imgui 为静态目标，在 CMake 中定义。
 
 ## 依赖与工具链
 
 - Vulkan SDK 1.4（`VULKAN_SDK` 环境变量，提供头文件、Volk、VMA、SPIRV-Reflect 与
   `glslangValidator`）
 - 本机 KTX-Software（提供 `KTX::ktx` 共享库与 `ktx.dll`，见上）
-- CMake ≥ 3.31、Ninja、`clang++`（MSVC ABI，C++23）
+- CMake ≥ 3.31、Ninja、`clang++`（MSVC ABI，C++23）或 MinGW `gcc`/`g++`
 - SDL3 通过官方 CMake 按子系统裁剪：`SDL_SHARED=OFF`、`SDL_STATIC=ON`，关闭
   audio / gpu / render / camera / joystick / haptic / hidapi / power / sensor / dialog /
   tray / opengl / opengles，以及 `SDL_DUMMYVIDEO` / `SDL_OFFSCREEN`，只保留 video
   （仅 Windows 驱动）+ Vulkan（以及 events/timer 等基础模块），链接 `SDL3::SDL3` 静态库。
-  不在项目内维护自有的 SDL 源码清单或构建脚本。
 - `vkwrap_embed_spirv` 通过 `glslangValidator --depfile` + CMake `DEPFILE` 跟踪
   `shaders/common/*.glsl` 等 include 依赖，修改公共 GLSL 会触发相关 shader 重编。
+  GPU 模块嵌入 bake shader，render 模块嵌入场景渲染 shader。
 
 ## 构建与运行
 
@@ -85,25 +145,41 @@ cmake --build build/win-clang-debug
 # .bin 经 media.githubusercontent.com 取 LFS 真实内容并校验 SHA256）
 .\build\win-clang-debug\examples\vintage_car\vintage_car.exe
 
-# 通用查看器加载任意 .gltf/.glb
+# 通用查看器/编辑器加载任意 .gltf/.glb，或加载引擎场景文件
 .\build\win-clang-debug\vk_renderer.exe --model <scene.gltf>
+.\build\win-clang-debug\vk_renderer.exe --scene <level.vkrscene>
+
+# 同屏加载多个模型并单独卸载（查看器 Scene 窗口资产列表 unload 按钮）
+.\build\win-clang-debug\vk_renderer.exe --model a.gltf --add-model b.gltf
 
 # 渲染 N 帧后退出（常与 --no-ui / 截图组合做冒烟验证）
-.\build\win-clang-debug\examples\vintage_car\vintage_car.exe --frames 60 --no-ui
+.\build\win-clang-debug\vk_renderer.exe --model <scene.gltf> --frames 60 --no-ui
+
+# 最小示例游戏（不链接 editor）
+.\build\win-clang-debug\games\sample\sample_game.exe --frames 60
 
 # 使用 Vulkan SDK 的 VK_LAYER_LUNARG_screenshot 抓帧（输出 <dir>/<frame>.ppm）
-.\build\win-clang-debug\examples\vintage_car\vintage_car.exe --frames 3 `
+.\build\win-clang-debug\vk_renderer.exe --model <scene.gltf> --frames 3 `
   --screenshot 0 --screenshot-dir shots
 
 # Release 构建
 cmake --preset win-clang-release
 cmake --build build/win-clang-release
+
+# MinGW 构建（gcc/g++ + Ninja；运行时需让 libgcc/libstdc++/libwinpthread 在 PATH 中）
+cmake --preset win-mingw-debug
+cmake --build --preset win-mingw-debug
+cmake --preset win-mingw-release
+cmake --build --preset win-mingw-release
 ```
 
 ### 命令行参数
 
-- `--model <path>`：要加载的 glTF/GLB 路径（查看器必填；示例预置 vintage-car，
+- `--model <path>`：要加载的 glTF/GLB 路径（查看器必填；示例预置默认场景，
   显式参数可覆盖）。
+- `--scene <path>`：加载 `.vkrscene` 场景文件（prefab + 方向光），可替代 `--model`。
+- `--save-scene <path>`：初始化完成后把当前 world 写出为 `.vkrscene`。
+- `--add-model <path>`：额外实例化一个模型到同一 world（可重复）。
 - `--frames <N>`：提交并呈现 N 帧后正常退出；缺省或 `0` 表示持续运行到窗口关闭或按 ESC。
 - `--no-ui`：隐藏 ImGui 调试界面（F1 也可切换）。
 - `--fps`：启动时即切入 FPS 自由飞行相机（运行时也可用调试窗口单选或 `C` 键切换）。
@@ -111,6 +187,7 @@ cmake --build build/win-clang-release
   4 粗糙度 / 5 世界空间棋盘格），也可在调试窗口切换。
 - `--turntable`：启动即开启轨道模式自动旋转（转盘展示）。
 - `--no-shadows`：禁用方向光级联阴影（默认开启，调试窗口也可切换）。
+- `--occlusion`：启动时开启两阶段 Hi-Z 遮挡剔除（默认关闭，调试窗口也可切换）。
 - `--anim-time <sec>`：启动时把首个动画定位到指定时间（静态姿势验证用）。
 - `--capture`：第一帧后回读交换链写出 `screenshot_ui_<n>.ppm`（调试窗口按钮同功能）。
 - `--screenshot <frames>`：传给截图层的帧列表，例如 `0`、`1,3`、`0-4-2` 或 `all`。
@@ -126,50 +203,88 @@ cmake --build build/win-clang-release
 ## 目录结构
 
 ```
-CMakeLists.txt        顶层构建：include cmake/ 模块 + vkr_renderer 库 + 可执行目标
-CMakePresets.json     win-clang-debug / win-clang-release
+CMakeLists.txt        顶层构建：模块静态库依赖图 + viewer/editor/sample/examples 目标
+CMakePresets.json     win-clang-{debug,release} / win-mingw-{debug,release}
 cmake/
-  ThirdParty.cmake    子模块与第三方目标（vkwrap/SDL/ImGui/zlib/spng/KTX 等）
+  ThirdParty.cmake    子模块与第三方目标（vkwrap/SDL/ImGui/EnTT/zlib/spng/KTX 等）
   SceneAssets.cmake   固定提交的场景资源下载与 SHA256 校验
-src/
-  app/                 SdlMain.cpp（SDL_MAIN_USE_CALLBACKS 入口）、Application.*（组合根/换模）、InputRouter.*（SDL 事件→相机/UI）、Options.*（命令行解析）
-  platform/            Window.*（SDL 窗口/像素尺寸/DPI）、FileMapping.*、Screenshot.*
-  gpu/                 GpuContext.*、FrameLoop.*、DeletionQueue.*、BindlessResources.*、SlotPool.hpp、GpuProfiler.*、EnvironmentBaker.*、MaterialTable.*
-  asset/               ModelData.hpp、GltfLoader.*、TextureLoader.*、EnvironmentBaker.*（CPU 环境与 SH9）
-  scene/               Scene.*（SoA 实例/世界矩阵脏缓存）、Transform.hpp、Light.hpp、AnimationPlayer.*、CameraController.*
-  render/              Renderer.*、RenderScene.*、RenderTargets.*、FrameResources.*、DrawList.*、PassLayouts.*、ShadowCascades.*、Capture.*、ShaderLayout.hpp
-    passes/            CullPass、ShadowPass、HiZPass、GBufferPass、AoPass、LightingPass、TransparentPass、TonemapPass、UiPass
-  ui/                  DebugUi 上下文/后端 + 按窗口拆分的 DebugUi{Scene,Inspector,Animation,Debug,Perf}.cpp
-  core/                AppState.hpp、Log.hpp、MathUtil.hpp、GpuCommon.hpp
+engine/
+  core/       include/core/{Log,MathUtil,Handle,Stats}.hpp, src/Log.cpp
+  platform/   include/platform/{Window,FileMapping}.hpp
+  gpu/        GpuContext/FrameLoop/DeletionQueue/BindlessResources/SlotPool/GpuProfiler/
+              EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
+  asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
+  render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
+              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout
+              include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
+              Ao/Lighting/Transparent/Tonemap）
+  world/      Components/World/Transform/TransformSystem/RenderSync/Serialization
+  animation/  AnimationSystem
+  input/      Input (InputState/InputRouter/Action)
+  runtime/    Engine/CameraController
+editor/       include/editor/{DebugUi,ImGuiOverlay}.hpp, src/DebugUi*.cpp + ImGuiOverlay.cpp
+apps/viewer/  Application.*（组合根）、Options.*、SdlMain.cpp
+games/sample/ 最小示例游戏（不链接 editor）
+examples/     vintage_car / veach_ajar / animated_cube 示例 exe
 shaders/
-  common/              bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
-  passes/              cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
-examples/vintage_car/ 调用 vkr_renderer 渲染 vintage-car 的示例 exe（默认 extended 变体）
-examples/veach_ajar/  渲染 veach-ajar（玻璃/发光材质 + PNG 纹理）的示例
-examples/animated_cube/ 仓库内自制动画立方体（TRS 通道动画）
-third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模块
+  common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、
+              shadow.glsl、cubemap.glsl、cull_common.glsl
+  passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
+              shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与
+              bake_irradiance/prefilter/dfg + fullscreen.vert
+third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模块
 ```
 
 ## 实现要点
 
-- **组合根与输入**：`Application` 拥有 `Window`、`GpuContext`、`ModelData`（shared）、
-  `Scene`、`RenderScene`、`DebugUi`、`CameraController`、`AnimationPlayer`、`InputRouter`
-  和设置结构体；`Renderer` 不再处理 SDL 事件、不构建 UI，只接收 `FrameInput`
-  （视口尺寸、view/projection/eye、近远平面、时间、光照/渲染设置、选中节点、ImDrawData）。
+- **模块依赖与组合根**：`Renderer` 只认 `RenderWorld` 和 `RenderView`/`FrameInput`，
+  不再持有场景指针、不依赖 SDL/ImGui/world。`runtime::Engine` 持有窗口/GPU/资产/ECS
+  世界/渲染世界/渲染器/动画/TransformSystem/RenderSync，实现固定步长模拟（`fixed_step_`
+  累加器 + `AddFixedUpdate` 回调）与可变帧率渲染分离；`apps/viewer::Application` 只做
+  编辑器组合（Engine + DebugUi/ImGuiOverlay/InputRouter/CameraController/Options）。
+- **主循环**：`Engine::BeginFrame(dt)` 轮询异步资产加载结果、按固定步长执行 gameplay
+  回调、推进动画时间与累加器；调用方更新相机并 `SyncToWorld`；`Engine::SyncScene()`
+  运行 `TransformSystem::Propagate`（只传播脏子树）与 `RenderSync::Run`；
+  `Engine::Render(view, overlay, outlines)` 提交 `FrameInput` 给 Renderer。
+- **渲染边界**：`RenderWorld` 提供 `CreateTexture` / `CreateMaterial` / `CreateMesh` /
+  `AddInstance` / `SetTransform` / `SetVisible` / `Remove` / `AddLight` 等句柄 API，
+  句柄统一 `{index, generation}`（`core/Handle.hpp`）。ECS `RenderProxy` 只存
+  `InstanceHandle`，不存盘也不暴露给 render 模块。选中高亮改为 `InstanceHandle` 列表，
+  overlay 改为 `RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现），Renderer
+  不再包含 ImGui 或选中节点逻辑。
+- **资产系统**：`AssetRegistry` 用路径 canonical hash 生成稳定 `AssetId`，模型子资产
+  （mesh/material/texture）由 `AssetId + AssetKind + index` 派生；`LoadModel` 同步
+  加载，`RequestLoad` 在 worker 线程解析 glTF 并解码纹理到 `ModelData::decoded_textures`，
+  主线程 `Poll()` 发布就绪状态。`Unload` 只释放 CPU 数据；`Engine::UnloadModel` 先销毁
+  该资产的 prefab 实体，再让 `RenderSync` 通过删除队列延迟释放 GPU 纹理/bindless 槽/
+  材质表项/网格，实现按资产卸载与多模型同屏。
+- **资产格式**：`ModelData` 为不可变资产；每个 `Mesh` 自带顶点/索引（图元 first_vertex/
+  first_index 相对本 mesh 数组），便于 `RenderWorld` 按 mesh 单独创建/卸载；glTF 图像
+  `Image::encoded` 是 mmap 视图，`TextureData::levels` 是 `owned_pixels` 或 libktx
+  `storage` 的视图。材质支持 base/metalrough/normal/emissive/occlusion 贴图、alpha
+  mask/blend、double-sided、clearcoat、specular/ior、emissive strength、unlit、传输
+  近似为半透明。
+- **世界与 prefab**：`World::InstantiatePrefab` 为 glTF 的每个节点创建实体（含
+  `PrefabNode` 初始 TRS 与节点映射，挂在 prefab 根实体下），带 mesh 的节点添加
+  `MeshRenderer`，glTF 相机节点添加 `CameraComponent`；`DirectionalLight` 也是普通
+  实体组件。`World::MarkTransformDirty` 递归标记子树，`TransformSystem` 按深度更新。
+  `RenderSync` 每帧遍历 `MeshRenderer + WorldTransform`，懒创建该模型 GPU 资源、按 mesh
+  句柄创建 `RenderWorld` 实例并推送 transform/可见性/材质覆盖；模型卸载后无引用时释放
+  纹理/材质/网格。资产序列化为 `.vkrscene` 文本格式（带版本号）。
 - **资源生命周期**：`GpuContext` 创建一次；`FrameLoop` 持有 swapchain、`FrameSync` 与
   每槽位命令池/命令缓冲，resize 仅重建 swapchain 并保留 `FrameSync` 的 timeline 值。
   `Renderer` 每次 swapchain 重建时重建 `RenderTargets`，不调用 `vkDeviceWaitIdle`。
-  换模/容量变化通过 `GpuContext::Deletion()`（`DeletionQueue`）按 timeline 延迟销毁旧
-  实例/间接缓冲、旧 `RenderScene` 纹理 bindless 槽位与材质表区间；只有最终 Shutdown
-  才会 `vkDeviceWaitIdle`。拖放换模先解析/上传新场景，成功后才切换 `Renderer::SetScene`，
-  失败保留旧场景且不退出应用。
+  旧对象/间接缓冲、旧 `RenderWorld` 网格 arena buffer、卸载的纹理 bindless 槽位与材质
+  表项通过 `GpuContext::Deletion()` 按 timeline 延迟销毁；`RenderWorld` 实例移除时
+  object slot 先进入待回收队列，等提交 timeline 完成后才复用并清零可见性 buffer。
+  只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
   （depth/GBuffer/HDR/shadow/AO/Hi-Z）；各 pass 之间的 barrier 统一在 `Renderer::Record`
   系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
   `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
   Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
   Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
-  Transparent→Tonemap、Tonemap→UI、UI→capture transfer、capture→present。
+  Transparent→Tonemap、Tonemap→Overlay、Overlay→capture transfer、capture→present。
   `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
   barrier。swapchain、HDR 与 cull/Hi-Z 路径均已通过 synchronization validation。
 - **绑定模型**：三个 descriptor set：
@@ -182,33 +297,30 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
   - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
-    buffer device address 写入 `FrameData.material_table`；`RenderScene` 持有按稳定
+    buffer device address 写入 `FrameData.material_table`；`RenderWorld` 持有按稳定
     object ID 索引的持久化 object buffer（每槽位 `InstanceData` + `CullItem`，双缓冲
     per-frame 写入）以及两份 ping-pong 可见性 buffer，同样通过 BDA 访问。每槽位的三套
     indirect args/count buffer（frustum/shadow、occlusion phase 2、previous-visible
-    phase 1）与 stats 读回 buffer 由 `FrameResources` 按 scene 容量延迟回收重建；count/args
+    phase 1）与 stats 读回 buffer 由 `FrameResources` 按容量延迟回收重建；count/args
     通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
-  - `BindlessResources::Clear` 不再用于换模；槽位通过延迟 `Shutdown` 逐个注销。
 - **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联，逐级联列表) → [Hi-Z
   开启时: Phase1 (上一帧可见集合写 GBuffer+depth) → Hi-Z → OcclusionCull → Phase2 (补画
-  新可见物体)] → GBuffer → AO → Lighting → Transparent + Highlight → Tonemap → UI →
-  Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
+  新可见物体)] → GBuffer → AO → Lighting → Transparent + Highlight → Tonemap → Overlay
+  → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
   transparent 始终使用同一 cull 集的 indirect count 绘制。
   - GBuffer 采用紧凑 20 B/px 布局，并在创建前查询格式支持（不支持时回退 16F）：
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
     （八面体法线 xy + roughness + flags）、RT2 `R8G8B8A8_UNORM`（metallic、clearcoat、
     clearcoat roughness、标量 F0）、RT3 `B10G11R11_UFLOAT`（emissive）、D32 深度。
   - 单个 GBuffer pipeline 通过动态 `CULL_MODE`/`FRONT_FACE` 覆盖 opaque/double-sided/
-    mirrored 批次（mirrored 为负行列式节点，周期性地按状态分批 multi-draw），wireframe
-    为独立 polygon-line pipeline。glTF CCW 前向面在 Y 翻转投影下按
-    `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
-  - GPU 剔除（`CullPass`）：`DrawList` 不再做 CPU 视锥剔除，而是按稳定的
-    object ID（节点 primitive 顺序，隐藏项带 inactive flag 保留槽位）上传 primitive
-    级包围球/紧致 AABB。frustum compute 对相机与 3 个阴影级联分别做包围球测试，
-    用原子计数器把 indirect 命令紧凑写入按 category 与逐级联阴影分区的共享
-    args buffer；transparent 分类保留 CPU 远近排序位置，以固定 count + 每条命令
-    `instanceCount=0/1` 保序剔除。所有几何/阴影/透明绘制改为
-    `vkCmdDrawIndexedIndirectCount`，不再由 CPU 上传逐条命令。
+    mirrored 批次，wireframe 为独立 polygon-line pipeline。glTF CCW 前向面在 Y 翻转
+    投影下按 `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
+  - GPU 剔除（`CullPass`）：`DrawList` 不做 CPU 视锥剔除，按稳定 object slot 上传
+    primitive 级包围球/紧致 AABB（空槽/隐藏/不可见实例带 inactive flag 保留槽位）。
+    frustum compute 对相机与 3 个阴影级联分别做包围球测试，用原子计数器把 indirect
+    命令紧凑写入按 category 与逐级联阴影分区的共享 args buffer；transparent 分类保留
+    CPU 远近排序位置，以固定 count + 每条命令 `instanceCount=0/1` 保序剔除。所有几何/
+    阴影/透明绘制使用 `vkCmdDrawIndexedIndirectCount`。
   - 两阶段 Hi-Z 遮挡剔除：`cull_previous.comp` 先按上一帧可见性生成 phase 1 列表，
     GBuffer 第一遍绘制这些物体（写 depth + GBuffer）；`HiZPass` 用 compute 生成
     R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2 及奇数边沿最大值，
@@ -218,78 +330,80 @@ third_party/          vkwrap / SDL / cgltf / glm / libspng / zlib / imgui 子模
     “本帧可见且上一帧不可见”的物体（load GBuffer/depth 后正常 depth test 写入）。
     透明物体也参与该测试。最终可见 draw/triangle 计数从 GPU count buffer 拷贝到
     host-visible stats buffer（transfer→host barrier），供 UI 在下一帧显示。
-  - 透明物体按视空间深度从远到近绘制（`DrawList` 排序后 GPU 剔除阶段保留顺序写入
-    independent 命令，`firstInstance` 保留全局项下标），透明/高亮在 HDR 上混合并按
-    GBuffer 深度测试（不写深度）。
+  - 透明物体按视空间深度从远到近绘制；高亮在 HDR 上混合并按 GBuffer 深度测试（不写
+    深度），由 `FrameInput::outlines` 的 `InstanceHandle` 列表驱动。
   - 阴影为 3 层级联方向光（`ShadowCascades` 按相机视锥/拟合包围盒分割并做 texel snapping，
-    3 层 2048² D32 数组纹理，3×3 PCF）；阴影环境状态在 `LightingData`。
+    3 层 2048² D32 数组纹理，3×3 PCF）；方向光来自 `RenderWorld::PrimaryLight()`
+    （由 `DirectionalLight` 组件经 `RenderSync` 同步），曝光/环境强度来自
+    `RenderSettings`。
   - AO 为屏幕空间半球采样（深度 + GBuffer 法线，R8_UNORM 目标；近似 GTAO 的可关闭
     效果），与材质 occlusion 纹理（若 glTF 提供）共同作用。
   - 光照/透明共用 `shaders/common/brdf_core.glsl` / `brdf.glsl`：GGX + height-correlated
     Smith、漫反射乘 `1-F`、clearcoat 按 Fresnel 衰减底层、IBL split-sum + 多散射能量补偿。
   - IBL 环境在 `GpuContext::Init` 中由 `gpu/EnvironmentBaker` 烘焙一次：程序化 studio
     equirect → SH9 辐照度 cubemap（32²）+ GGX 预滤波 cubemap（128², 6 mip）+ DFG LUT
-    （128²），全部注册到 bindless；环境光不再使用旧的半球常量。
+    （128²），全部注册到 bindless。
   - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码）；
     清屏色在 CPU 侧 sRGB→linear 后传入，保证最终显示色一致。
-- **场景分层**：`ModelData` 是不可变资产（顶点/索引、网格、节点模板、材质、纹理、动画）；
-  `Scene` 是运行时实例（SoA 节点、TRS、可见性、世界矩阵脏缓存，`UpdateWorldMatrices`
-  只重算脏子树；支持 `AppendInstance` 放置同一模型多份）；`RenderScene` 是 GPU 场景
-  （合并顶点/索引缓冲、纹理 bindless 注册、全局材质表区间、稳定 object ID 的持久化
-  object buffer），上传由 Application 完成，Renderer 只引用；`DrawList` 每帧从
-  `Scene` + `RenderScene` 生成稳定 object ID 顺序的绘制项、分类/透明排序并上传实例
-  与 primitive 级剔除元数据，实际可见性由 GPU compute 决定。
-  动画播放采样写入 `Scene` 本地 TRS 并标记脏节点；Inspector 编辑同样只改内存并标脏。
-- **场景导入**：`asset/GltfLoader` 用 cgltf + `MappedFile`（Win32/POSIX mmap）读取
-  glTF/GLB/外部 buffer，`MappingPool` 维持映射存活；图像 `Image::encoded` 是映射视图；
-  `TextureData::levels` 是 `owned_pixels` 或 libktx `storage` 的视图。PNG 经 libspng
-  解码后 GPU 生成 mip；KTX2 保留原 VkFormat 与全部 mip、BasisU 转码；缺失纹理回退 dummy。
-  材质支持 base/metalrough/normal/emissive/occlusion 贴图、alpha mask/blend、double-sided、
-  clearcoat、specular/ior、emissive strength、unlit、传输近似为半透明。
 - **上传**：单层 mip0 优先 `vkw::UploadImageDataHostCopy`（不可用时回退 staging），
-  KTX2 多 mip staging 按 offset 直接写入、无 `concat`；顶点/索引走 `Uploader`；材质表
-  通过映射内存直接写入并 flush；dummy/纹理在 `RenderScene` 注销时延迟回收。
-- **UI 与交互**：`InputRouter` 把 SDL 事件转成相机/UI 动作（F1 切换 UI、C 切换轨道/FPS、
-  WASD+QE、鼠标轨道/平移/注视/滚轮）；UI 窗口只改 `Scene`/设置结构体。`DebugUi::Init`
+  KTX2 多 mip staging 按 offset 直接写入、无 `concat`；网格顶点/索引走 `Uploader`；
+  材质表通过映射内存直接写入并 flush；`RenderWorld::Commit` 在帧前一次性 flush/wait
+  待上传批次。
+- **UI 与交互**：`Application` 先转发 SDL 事件给 `DebugUi::ProcessEvent`，再把
+  `WantCaptureMouse/Keyboard` 传给 `InputRouter::HandleEvent`；`InputRouter` 只映射
+  `Action` 和指针状态，`Application`/sample 消费映射结果驱动相机。`DebugUi::Init`
   后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
-  提供 “Hi-Z occlusion cull” 开关；Perf 窗口新增 Cull 与 Hi-Z 计时，Debug 窗口显示
-  GPU 统计的可见 draw calls/triangles。
+  提供 “Hi-Z occlusion cull” 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
+  窗口显示资产/实体/顶点统计与 GPU 可见 draw calls/triangles；Scene 窗口提供
+  Add instance、实体树和资产 unload 按钮；Inspector 编辑实体组件。
 - **多显示器 DPI**：`Window` 以 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 创建；`DebugUi` 用
   `SDL_GetWindowDisplayScale` 与 `FontScaleDpi` 按帧同步，不调用 Win32 专有 DPI API。
-- **跨平台约束**：渲染代码只依赖 SDL3 + volk + 标准 C++，不调用 Win32 API；路径同时接受
-  `/` 和 `\`；着色器/UBO 使用显式布局（std140/430 + static_assert）；截图层仅桌面端
-  （Android 不要传 `--screenshot`）。`vkwrap` 的 `Swapchain` 额外请求 `TRANSFER_SRC`
-  usage 以支持 `--capture` 回读，并在能力不支持时自动省略。
+- **跨平台约束**：渲染代码只依赖 SDL3（仅 platform/gpu/window）+ volk + 标准 C++，
+  不调用 Win32 API；路径同时接受 `/` 和 `\`；着色器/UBO 使用显式布局
+  （std140/430 + static_assert）；截图层仅桌面端（Android 不要传 `--screenshot`）。
+  `vkwrap` 的 `Swapchain` 额外请求 `TRANSFER_SRC` usage 以支持 `--capture` 回读，并在
+  能力不支持时自动省略。
 - **ImGui 后端注意**：以 `IMGUI_IMPL_VULKAN_USE_VOLK` 编译（链接 `vkwrap_volk`），初始化前
-  调用 `volkLoadInstance`/`volkLoadDevice`；后端使用动态渲染。`DebugUi` 的销毁由
-  `Application::Shutdown` 在设备空闲后调用 `DebugUi::Shutdown(device)`。
+  调用 `volkLoadInstance`/`volkLoadDevice`；后端使用动态渲染。`ImGuiOverlay::Record`
+  使用 `ImGui::GetDrawData()`。`DebugUi` 的销毁由 `Application::Shutdown` 在
+  `Renderer::Shutdown`（等待设备空闲）之后、`Engine::Shutdown` 之前调用
+  `DebugUi::Shutdown(device)`。
 
 ## TODO（设计文档后续步骤）
 
-以下按设计文档第 6/7/8/9 节的后续路线记录，当前均未实现或仅为近似实现：
+以下按设计文档路线记录，当前未实现或仅为近似实现：
 
-- [ ] **点光源 / 聚光灯**：在 `LightingData`/场景层支持多光源，随后做 clustered lighting；
-  当前只有方向光。
-- [ ] **TAA / Bloom / 独立 Exposure**：按目标帧结构接入 TAA、Bloom 与独立曝光 pass；
-  当前仅 ACES 曝光在 tonemap 中完成。
+- [ ] **Cooker / 运行时资产格式**：`tools/cooker`（glTF→`.mesh/.tex/.mat/.prefab` +
+  manifest、meshoptimizer 网格优化/量化、KTX2 纹理压缩、热重载与文件监视）；当前
+  `AssetRegistry` 加载原始 glTF 并在 worker 线程解码纹理，`ModelData` 尚未 cook。
+- [ ] **点光源 / 聚光灯**：`RenderWorld::AddLight` 已支持多灯句柄存储，但渲染器目前
+  只消费首个方向光用于 CSM 与光照；后续在 `LightingData`/shader 支持多光源与 clustered
+  lighting，并为点光/聚光增加阴影方案。
+- [ ] **TAA / Bloom / 独立 Exposure pass**：当前 ACES 曝光在 tonemap 中完成，曝光作为
+  `RenderSettings` 传入。
 - [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，
   允许 GBuffer 作为 transient attachment；提供关闭 AO 等邻域效果的开关，并在真机测带宽，
   必要时再评估 forward+。
 - [ ] **独立 Sky pass**：将天空/背景从 lighting 的 `clear_color` 分支拆成独立 pass。
-- [ ] **精确 GTAO**：当前 `AoPass` 为屏幕空间半球采样近似（深度 + GBuffer 法线），后续替换为
-  完整 GTAO horizon 搜索，并保持可关闭。
+- [ ] **精确 GTAO**：当前 `AoPass` 为屏幕空间半球采样近似（深度 + GBuffer 法线），后续
+  替换为完整 GTAO horizon 搜索，并保持可关闭。
 - [ ] **环境烘焙迁移到 compute**：当前 `gpu/EnvironmentBaker` 用一次全屏渲染烘焙 SH9
   辐照度、GGX 预滤波与 DFG LUT；后续可改为 compute shader 预计算并缓存到磁盘。
-- [ ] **`RenderScene` 增量更新**：object buffer/材质表按脏区间更新，避免每帧重建绘制列表；
-  当前 `DrawList` 每帧从 `Scene` + `RenderScene` 生成实例数据和间接参数。
-- [ ] **跨模型多模型场景**：支持加载多个不同 `ModelData` 并在同一 `Scene`/`RenderScene`
-  中引用多个资产；当前 `Scene::AppendInstance` 仅支持同一模型多实例，动画映射也只针对
-  已加载的单一 `ModelData`。
-- [ ] **单光源之外的阴影/照明扩展**：CSM 目前是单方向光 3 级级联；引入多光源后需要
-  为点光/聚光增加对应阴影方案。
+- [ ] **RenderWorld 增量更新**：当前 `DrawList` 每帧从 `RenderWorld` 实例生成绘制项并
+  整缓冲写入 object buffer，mesh arena 增删时整体重建；后续按脏区间更新。材质表/纹理
+  已支持逐项创建与延迟释放。
+- [ ] **游戏子系统与编辑器完整功能**：physics（Jolt）、audio（miniaudio）、动画混合
+  （ozz）、action 映射文件、job system、独立离屏渲染目标（编辑器视口）与 ImGui
+  undo/redo、拾取 ID buffer、play mode 等未实现；目前仅完成模块边界、EnTT 世界、
+  RenderSync/prefab/基础序列化与最小示例游戏。
+- [ ] **动态几何/蒙皮**：当前 `RenderWorld` mesh arena 面向静态 mesh 与节点动画；蒙皮
+  compute 与动态顶点更新尚未接入。
 
 ## 验证与约定补充
 
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
-  synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、拖放/重载
-  和 resize 路径都应在 validation 下无错误、退出无对象泄漏。
+  synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、
+  多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize 路径都应在
+  validation 下无错误、退出无对象泄漏。
+- **画面回归**：重构前基线截图保存在本地临时目录用于像素对比；相机组件由 glTF 矩阵
+  提取 TRS 驱动，初始视角与旧版存在亚像素数值差异，属于预期。

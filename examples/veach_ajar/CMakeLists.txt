@@ -4,10 +4,10 @@
 # commit, build/assets/veach-ajar/). Exercises transparent BLEND materials
 # and emissive surfaces alongside the vintage-car example. An explicit
 # --model argument overrides the preset default at runtime.
-add_executable(veach_ajar "${CMAKE_CURRENT_SOURCE_DIR}/../../src/app/SdlMain.cpp")
+add_executable(veach_ajar "${CMAKE_CURRENT_SOURCE_DIR}/../../apps/viewer/SdlMain.cpp")
 target_compile_definitions(veach_ajar PRIVATE
     "VKR_DEFAULT_MODEL_PATH=\"${VKR_VEACH_AJAR_DIR}/veach_ajar_core.gltf\"")
-target_link_libraries(veach_ajar PRIVATE vkr_renderer)
+target_link_libraries(veach_ajar PRIVATE vkr_viewer)
 vkwrap_apply_options(veach_ajar)
 if(TARGET KTX::ktx)
     add_custom_command(TARGET veach_ajar POST_BUILD

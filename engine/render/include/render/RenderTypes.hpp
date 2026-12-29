@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+
+#include "core/Stats.hpp"
+#include "core/MathUtil.hpp"
+
+#include <glm/glm.hpp>
+
+namespace vkr {
+
+// Per-frame rendering switches owned by the runtime/editor (never by the
+// renderer).
+struct RenderSettings {
+  bool wireframe = false;
+  bool shadow_enabled = true;
+  bool occlusion_culling = false;  // temporal two-phase Hi-Z occlusion cull
+  bool vsync = true;
+  bool capture_screenshot = false;                     // one-shot: renderer captures then clears
+  float clear_color[4] = {0.36F, 0.34F, 0.29F, 1.0F};  // warm studio backdrop tone
+  // Debug shading override: 0 lit (PBR), 1 base color, 2 world normals,
+  // 3 metallic, 4 roughness, 5 UV checker. Mirrored into FrameData (set 0).
+  int debug_mode = 0;
+  // Post/lighting controls.
+  float exposure = 1.2F;
+  float env_intensity = 0.8F;
+  // Turntable: slowly orbits the camera azimuth in Orbit mode.
+  bool auto_rotate = false;
+  float rotate_speed = 30.0F;  // degrees per second
+};
+
+// Opaque render-target handle. Target 0 is the window swapchain; additional
+// targets (e.g. an editor viewport) can be registered later without changing
+// RenderView.
+struct RenderTargetHandle {
+  std::uint32_t index = 0;
+  friend auto operator==(const RenderTargetHandle &, const RenderTargetHandle &) -> bool = default;
+};
+
+// One camera view submitted to the renderer. The renderer never reads a camera
+// entity directly; the runtime/render-sync builds this snapshot.
+struct RenderView {
+  glm::mat4 view{1.0F};
+  glm::mat4 projection{1.0F};
+  glm::vec3 eye{0.0F};
+  float near_plane = 0.05F;
+  float far_plane = 500.0F;
+  RenderTargetHandle target{};
+};
+
+}  // namespace vkr

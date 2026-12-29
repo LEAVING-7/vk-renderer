@@ -26,10 +26,37 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "win-mingw-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VKWRAP_BUILD_TESTS": "OFF",
+        "VKWRAP_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "win-mingw-debug",
+      "inherits": "win-mingw-base"
+    },
+    {
+      "name": "win-mingw-release",
+      "inherits": "win-mingw-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
     { "name": "win-clang-debug", "configurePreset": "win-clang-debug" },
-    { "name": "win-clang-release", "configurePreset": "win-clang-release" }
+    { "name": "win-clang-release", "configurePreset": "win-clang-release" },
+    { "name": "win-mingw-debug", "configurePreset": "win-mingw-debug" },
+    { "name": "win-mingw-release", "configurePreset": "win-mingw-release" }
   ]
 }
