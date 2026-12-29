@@ -81,8 +81,7 @@ void BloomPass::Shutdown() {
 void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
                            const vkw::GraphicsPipeline &pipeline, const FrameResources &resources,
                            std::uint32_t slot, VkImageView source_view, VkSampler sampler,
-                           VkImageView target_view, VkExtent2D extent,
-                           bool load_existing) const {
+                           VkImageView target_view, VkExtent2D extent, bool load_existing) const {
   const VkDescriptorImageInfo source_info{
       .sampler = sampler,
       .imageView = source_view,
@@ -96,10 +95,10 @@ void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
       .pImageInfo = &source_info,
   };
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
-      vkw::MakeColorAttachment(target_view, vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F),
-                               load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD
-                                             : VK_ATTACHMENT_LOAD_OP_CLEAR,
-                               VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL),
+      vkw::MakeColorAttachment(
+          target_view, vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F),
+          load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+          VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL),
   };
   vkw::CmdBeginRendering(device, cmd, extent, attachments);
   vkw::CmdSetViewportScissor(device, cmd, extent);
@@ -112,9 +111,9 @@ void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
   vkw::CmdEndRendering(device, cmd);
 }
 
-void BloomPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
-                       const RenderTargets &targets, const FrameResources &resources,
-                       VkSampler sampler, VkImageView source_view, std::uint32_t slot) {
+void BloomPass::Record(VkCommandBuffer cmd, const vkw::Device &device, const RenderTargets &targets,
+                       const FrameResources &resources, VkSampler sampler, VkImageView source_view,
+                       std::uint32_t slot) {
   if (!prefilter_pipeline_ || !downsample_pipeline_ || !upsample_pipeline_
       || targets.BloomView(0) == VK_NULL_HANDLE) {
     return;

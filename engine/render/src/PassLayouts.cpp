@@ -39,8 +39,8 @@ auto PassLayouts::Init(const vkw::Device &device, const vkw::DescriptorSetLayout
       sampled(5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
       sampled(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
       sampled(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),  // Hi-Z for culling
-      sampled(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),  // bloom / post sampling
+      sampled(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),   // Hi-Z for culling
+      sampled(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),   // bloom / post sampling
       sampled(10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),  // TAA history
   };
   if (pass_layout_.Init(device, pass_bindings,

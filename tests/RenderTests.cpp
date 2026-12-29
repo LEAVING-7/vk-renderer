@@ -1,15 +1,15 @@
-#include <doctest/doctest.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
 
 #include "render/DrawList.hpp"
-#include "render/RenderWorld.hpp"
 #include "render/RenderTypes.hpp"
+#include "render/RenderWorld.hpp"
 #include "render/ShadowCascades.hpp"
 #include "render/Taa.hpp"
+
+#include <doctest/doctest.h>
 
 namespace vkr::test {
 namespace {
@@ -78,8 +78,8 @@ TEST_CASE("ShadowCascadesFitAndCoverSlices") {
   const glm::mat4 proj = MatPerspective(glm::radians(60.0F), 16.0F / 9.0F, 0.1F, 100.0F);
   const glm::vec3 light_dir = glm::normalize(glm::vec3(0.3F, 1.0F, 0.4F));
   const ShadowCascades cascades =
-      FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, true, glm::vec3(-2.0F, -1.0F, -2.0F),
-                        glm::vec3(2.0F, 1.5F, 2.0F));
+      FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, true,
+                        glm::vec3(-2.0F, -1.0F, -2.0F), glm::vec3(2.0F, 1.5F, 2.0F));
 
   CHECK(cascades.far_distance > 0.1F);
   CHECK(cascades.far_distance <= 100.0F);
@@ -122,9 +122,8 @@ TEST_CASE("ShadowCascadesFitAndCoverSlices") {
     }
   }
 
-  const ShadowCascades unbounded =
-      FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, false, glm::vec3(0.0F),
-                        glm::vec3(0.0F));
+  const ShadowCascades unbounded = FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F,
+                                                     false, glm::vec3(0.0F), glm::vec3(0.0F));
   CHECK((unbounded.far_distance) == doctest::Approx(100.0F).epsilon(1e-4F));
   CHECK(unbounded.splits[0] < unbounded.splits[1]);
   CHECK(unbounded.splits[1] < unbounded.splits[2]);
@@ -157,8 +156,8 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   REQUIRE(mirrored);
   REQUIRE(world.ObjectHighWater() == 4U);
 
-  const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F),
-                                       glm::vec3(0.0F, 1.0F, 0.0F));
+  const glm::mat4 view =
+      glm::lookAtRH(glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F), glm::vec3(0.0F, 1.0F, 0.0F));
   RenderSettings settings;
   DrawList draw_list;
   draw_list.Build(world, view, settings, true);
@@ -344,8 +343,8 @@ TEST_CASE("LocalLightsPackAndPrimaryStaysDirectional") {
   CHECK((packed.direction_outer[0]) == doctest::Approx(0.0F).epsilon(1e-5F));
   CHECK((packed.direction_outer[1]) == doctest::Approx(-1.0F).epsilon(1e-5F));
   CHECK((packed.direction_outer[2]) == doctest::Approx(0.0F).epsilon(1e-5F));
-  CHECK((packed.direction_outer[3]) == doctest::Approx(0.5F).epsilon(1e-5F));        // cos(60 deg)
-  CHECK((packed.color_inner[3]) == doctest::Approx(0.8660254F).epsilon(1e-4F));      // cos(30 deg)
+  CHECK((packed.direction_outer[3]) == doctest::Approx(0.5F).epsilon(1e-5F));    // cos(60 deg)
+  CHECK((packed.color_inner[3]) == doctest::Approx(0.8660254F).epsilon(1e-4F));  // cos(30 deg)
   CHECK((packed.color_inner[2]) == doctest::Approx(18.0F).epsilon(1e-4F));
   CHECK(packed.type_params[0] == 1U);
 
@@ -355,7 +354,8 @@ TEST_CASE("LocalLightsPackAndPrimaryStaysDirectional") {
 
   world.RemoveLight(directional_handle);
   CHECK(world.PrimaryLight().type == LightType::kDirectional);
-  CHECK((world.PrimaryLight().intensity) == doctest::Approx(5.0F).epsilon(1e-5F));  // default directional
+  CHECK((world.PrimaryLight().intensity)
+        == doctest::Approx(5.0F).epsilon(1e-5F));  // default directional
   world.RemoveLight(point_handle);
   world.RemoveLight(spot_handle);
 }

@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
+#include "gpu/GpuCommon.hpp"
 #include "vkw/Commands.hpp"
 
 namespace vkr {
@@ -76,8 +76,7 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
                                    VkImageUsageFlags usage, VkImageAspectFlags aspect,
                                    const char *name, vkw::Image &image,
                                    vkw::ImageView &view) -> bool {
-    image = allocator.CreateImage(
-        vkw::MakeImageCreateInfo2D(format, image_extent, usage));
+    image = allocator.CreateImage(vkw::MakeImageCreateInfo2D(format, image_extent, usage));
     if (!image) {
       vkr::log::Error("failed to create {} image", name);
       return false;
@@ -98,10 +97,9 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
     return false;
   }
   for (std::size_t i = 0; i < formats_.size(); ++i) {
-    if (!create_image(extent, formats_[i],
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                      VK_IMAGE_ASPECT_COLOR_BIT, "GBuffer", gbuffer_images_[i],
-                      gbuffer_views_[i])) {
+    if (!create_image(
+            extent, formats_[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, "GBuffer", gbuffer_images_[i], gbuffer_views_[i])) {
       ResetResources();
       return false;
     }
@@ -124,8 +122,7 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
     bloom_extents_[mip] = bloom_extent;
     if (!create_image(bloom_extent, kHdrFormat,
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                      VK_IMAGE_ASPECT_COLOR_BIT, "bloom", bloom_images_[mip],
-                      bloom_views_[mip])) {
+                      VK_IMAGE_ASPECT_COLOR_BIT, "bloom", bloom_images_[mip], bloom_views_[mip])) {
       ResetResources();
       return false;
     }
@@ -133,8 +130,7 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
   for (std::uint32_t i = 0; i < kTaaHistoryCount; ++i) {
     if (!create_image(extent, kHdrFormat,
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                      VK_IMAGE_ASPECT_COLOR_BIT, "TAA history", taa_images_[i],
-                      taa_views_[i])) {
+                      VK_IMAGE_ASPECT_COLOR_BIT, "TAA history", taa_images_[i], taa_views_[i])) {
       ResetResources();
       return false;
     }

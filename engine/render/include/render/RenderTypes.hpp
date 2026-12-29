@@ -2,8 +2,8 @@
 
 #include <cstdint>
 
-#include "core/Stats.hpp"
 #include "core/MathUtil.hpp"
+#include "core/Stats.hpp"
 
 #include <glm/glm.hpp>
 

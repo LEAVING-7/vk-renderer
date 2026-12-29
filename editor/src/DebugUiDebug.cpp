@@ -136,10 +136,8 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     spot_lights = context.world->Registry().view<SpotLight>().size();
   }
   if (primary_light != nullptr) {
-    ImGui::SliderFloat("light azimuth", &primary_light->azimuth_deg, -180.0F, 360.0F,
-                       "%.0f deg");
-    ImGui::SliderFloat("light elevation", &primary_light->elevation_deg, -5.0F, 90.0F,
-                       "%.0f deg");
+    ImGui::SliderFloat("light azimuth", &primary_light->azimuth_deg, -180.0F, 360.0F, "%.0f deg");
+    ImGui::SliderFloat("light elevation", &primary_light->elevation_deg, -5.0F, 90.0F, "%.0f deg");
     ImGui::SliderFloat("light intensity", &primary_light->intensity, 0.0F, 20.0F, "%.2f");
   } else {
     ImGui::TextUnformatted("No directional light entity.");

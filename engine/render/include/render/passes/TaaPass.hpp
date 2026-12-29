@@ -25,9 +25,8 @@ class TaaPass final {
 
   void Record(VkCommandBuffer cmd, const vkw::Device &device, VkExtent2D extent,
               VkImageView hdr_view, VkImageView depth_view, VkImageView history_view,
-              VkImageView output_view, VkSampler history_sampler,
-              const FrameResources &resources, const BindlessResources &bindless,
-              std::uint32_t slot);
+              VkImageView output_view, VkSampler history_sampler, const FrameResources &resources,
+              const BindlessResources &bindless, std::uint32_t slot);
 
  private:
   vkw::GraphicsPipeline pipeline_;

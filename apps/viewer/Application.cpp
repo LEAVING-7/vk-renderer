@@ -32,10 +32,10 @@ auto Application::MakeUiContext() -> UiContext {
   World &world = engine_.World();
   const FrameStats stats = engine_.StatsNow();
   const PassTimings timings = engine_.PassTimingsNow();
-  const float aspect = engine_.Extent().height > 0
-                           ? static_cast<float>(engine_.Extent().width)
-                                 / static_cast<float>(engine_.Extent().height)
-                           : 1.0F;
+  const float aspect =
+      engine_.Extent().height > 0
+          ? static_cast<float>(engine_.Extent().width) / static_cast<float>(engine_.Extent().height)
+          : 1.0F;
   UiContext context{};
   context.world = &world;
   context.assets = &engine_.Assets();
@@ -192,8 +192,7 @@ auto Application::Iterate() -> platform::AppResult {
 
   camera_.UpdateFpsMovement(delta_seconds);
   if (settings.auto_rotate && camera_.Mode() == CameraMode::kOrbit && !input_.Orbiting()) {
-    camera_.RotateAzimuth(settings.rotate_speed * kPi / 180.0F
-                          * static_cast<float>(delta_seconds));
+    camera_.RotateAzimuth(settings.rotate_speed * kPi / 180.0F * static_cast<float>(delta_seconds));
   }
   EnsureCameraEntity();
   camera_.SyncToWorld(world, camera_entity_);
@@ -266,8 +265,8 @@ auto Application::AddModel(const std::string &path) -> bool {
   if (engine_.SpawnPrefab(asset, root) == entt::null) {
     return false;
   }
-  if (engine_.Animation().ActiveAsset().Valid() == false
-      && model != nullptr && !model->animations.empty()) {
+  if (engine_.Animation().ActiveAsset().Valid() == false && model != nullptr
+      && !model->animations.empty()) {
     engine_.Animation().SelectAsset(asset);
   }
   if (camera_entity_ == entt::null) {
