@@ -75,6 +75,7 @@ auto Application::Init() -> platform::AppResult {
   settings.auto_rotate = options_.auto_rotate;
   settings.shadow_enabled = options_.shadow_enabled;
   settings.occlusion_culling = options_.occlusion_culling;
+  settings.taa_enabled = options_.taa_enabled;
   settings.capture_screenshot = options_.capture_screenshot;
 
   if (!options_.scene_path.empty()) {

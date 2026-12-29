@@ -56,6 +56,10 @@ void RenderTargets::ResetResources() {
     bloom_images_[i].Reset();
     bloom_extents_[i] = {};
   }
+  for (std::uint32_t i = 0; i < kTaaHistoryCount; ++i) {
+    taa_views_[i].Reset();
+    taa_images_[i].Reset();
+  }
   created_ = false;
 }
 
@@ -126,6 +130,15 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
       return false;
     }
   }
+  for (std::uint32_t i = 0; i < kTaaHistoryCount; ++i) {
+    if (!create_image(extent, kHdrFormat,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                      VK_IMAGE_ASPECT_COLOR_BIT, "TAA history", taa_images_[i],
+                      taa_views_[i])) {
+      ResetResources();
+      return false;
+    }
+  }
 
   VkFormatProperties hiz_properties{};
   device.Inst()->vkGetPhysicalDeviceFormatProperties(device.PhysicalDevice(), VK_FORMAT_R32_SFLOAT,
@@ -173,6 +186,9 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
         vkw::CmdInitImageGeneral(device, cmd, hdr_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         vkw::CmdInitImageGeneral(device, cmd, ao_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         for (const vkw::Image &image : bloom_images_) {
+          vkw::CmdInitImageGeneral(device, cmd, image.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        for (const vkw::Image &image : taa_images_) {
           vkw::CmdInitImageGeneral(device, cmd, image.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         }
         if (hiz_available_) {

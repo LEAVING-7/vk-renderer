@@ -33,6 +33,7 @@ void PrintUsage() {
                "  --debug-view <0-5>              initial debug shading mode\n"
                "  --turntable                     start with orbit auto-rotation\n"
                "  --no-shadows                    disable directional shadows\n"
+               "  --no-taa                        disable temporal anti-aliasing\n"
                "  --occlusion                     enable two-phase Hi-Z occlusion culling\n"
                "  --anim-time <sec>               initial animation time\n"
                "  --capture                       capture one UI screenshot on the first frame\n"
@@ -100,6 +101,8 @@ auto ParseOptions(int argc, char **argv) -> std::optional<Options> {
       options.auto_rotate = true;
     } else if (arg == "--no-shadows") {
       options.shadow_enabled = false;
+    } else if (arg == "--no-taa") {
+      options.taa_enabled = false;
     } else if (arg == "--occlusion") {
       options.occlusion_culling = true;
     } else if (arg == "--add-model") {

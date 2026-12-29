@@ -40,15 +40,21 @@ struct FrameData {
   std::uint32_t light_pad0 = 0;
   // x: sky intensity, y: bloom threshold, z: bloom intensity (0 = off), w: unused
   float post_params[4] = {};
+  // TAA: previous frame's jittered view-projection plus resolve parameters.
+  float prev_view_proj[16] = {};
+  // x: history valid (0/1), y: current-frame blend weight, z/w: unused
+  float taa_params[4] = {};
 };
 
-static_assert(sizeof(FrameData) == 128);
+static_assert(sizeof(FrameData) == 208);
 static_assert(offsetof(FrameData, env2_indices) == 64);
 static_assert(offsetof(FrameData, material_table) == 80);
 static_assert(offsetof(FrameData, instance_table) == 88);
 static_assert(offsetof(FrameData, light_table) == 96);
 static_assert(offsetof(FrameData, light_count) == 104);
 static_assert(offsetof(FrameData, post_params) == 112);
+static_assert(offsetof(FrameData, prev_view_proj) == 128);
+static_assert(offsetof(FrameData, taa_params) == 192);
 
 // GLSL layout mirror of one local light (point/spot, 64 bytes), addressed by
 // buffer device address from FrameData::light_table.

@@ -16,6 +16,7 @@ add_library(vkr_render STATIC
     src/passes/LightingPass.cpp
     src/passes/ShadowPass.cpp
     src/passes/SkyPass.cpp
+    src/passes/TaaPass.cpp
     src/passes/TonemapPass.cpp
     src/passes/TransparentPass.cpp)
 target_include_directories(vkr_render PUBLIC "${PROJECT_SOURCE_DIR}/engine/render/include")
@@ -41,4 +42,5 @@ vkr_embed_spirv(vkr_render "${CMAKE_BINARY_DIR}/generated/render"
     passes/shadow.vert
     passes/sky.frag
     passes/sky.vert
+    passes/taa.frag
     passes/tonemap.frag)

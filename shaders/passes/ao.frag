@@ -21,7 +21,7 @@ float InterleavedGradientNoise(int x, int y) {
 
 vec3 WorldPosition(ivec2 pixel, float depth) {
     const vec2 ndc = vec2(2.0 * (float(pixel.x) + 0.5) / frame.viewport_size.x - 1.0,
-                          1.0 - 2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y);
+                          2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y - 1.0);
     const vec4 world = camera.inv_view_proj * vec4(ndc, depth, 1.0);
     return world.xyz / world.w;
 }
@@ -68,7 +68,7 @@ void main() {
             continue;
         }
         const vec2 ndc = clip.xy / clip.w;
-        const vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        const vec2 uv = ndc * 0.5 + 0.5;
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             continue;
         }
@@ -79,9 +79,8 @@ void main() {
         if (neighbor_depth >= 0.9999) {
             continue;
         }
-        const vec2 neighbor_ndc = uv * 2.0 - 1.0;
         const vec4 neighbor_world4 = camera.inv_view_proj *
-                                     vec4(neighbor_ndc.x, -neighbor_ndc.y, neighbor_depth, 1.0);
+                                     vec4(ndc, neighbor_depth, 1.0);
         const vec3 neighbor_world = neighbor_world4.xyz / neighbor_world4.w;
         const vec3 neighbor_view = (camera.view * vec4(neighbor_world, 1.0)).xyz;
         const float diff = neighbor_view.z - sample_view.z;

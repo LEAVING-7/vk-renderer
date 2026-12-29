@@ -10,3 +10,4 @@ layout(set = 1, binding = 6) uniform texture2D hdr_target;
 layout(set = 1, binding = 7) uniform texture2D ao_texture;
 layout(set = 1, binding = 8) uniform sampler2D hi_z_texture;
 layout(set = 1, binding = 9) uniform sampler2D bloom_texture;
+layout(set = 1, binding = 10) uniform sampler2D history_texture;

@@ -23,6 +23,8 @@ layout(set = 0, binding = 1) uniform FrameData {
     uint light_count;         // active point/spot lights in light_table
     uint light_pad0;
     vec4 post_params;         // x: sky intensity, y: bloom threshold, z: bloom intensity, w: unused
+    mat4 prev_view_proj;      // previous frame's jittered view-projection (TAA reprojection)
+    vec4 taa_params;          // x: history valid, y: current-frame blend weight, z/w: unused
 } frame;
 
 layout(set = 0, binding = 2) uniform LightingData {

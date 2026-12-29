@@ -22,7 +22,8 @@ class BloomPass final {
   void Shutdown();
 
   void Record(VkCommandBuffer cmd, const vkw::Device &device, const RenderTargets &targets,
-              const FrameResources &resources, VkSampler sampler, std::uint32_t slot);
+              const FrameResources &resources, VkSampler sampler, VkImageView source_view,
+              std::uint32_t slot);
 
  private:
   void RecordPass(VkCommandBuffer cmd, const vkw::Device &device,

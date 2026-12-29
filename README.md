@@ -4,8 +4,9 @@
 cgltf 解析 glTF/GLB，PNG（libspng）与 KTX2（libktx）作为材质纹理，GLM 处理线性代数，
 Glaze 处理 JSON 序列化/反序列化，Dear ImGui 提供调试 UI。渲染管线包含紧凑 GBuffer Deferred、屏幕空间 AO、
 正式 IBL（SH9 辐照度 + GGX 预滤波 cubemap + DFG LUT）、3 级级联阴影、
-点光源/聚光灯直接光照、透明前向混合、独立 Sky 环境背景与 HDR Bloom、ACES + sRGB tonemap，
-以及 compute 视锥剔除 + Hi-Z 遮挡剔除驱动的 `vkCmdDrawIndexedIndirectCount` 多绘制路径。
+点光源/聚光灯直接光照、透明前向混合、独立 Sky 环境背景、TAA 时间抗锯齿与 HDR Bloom、
+ACES + sRGB tonemap，以及 compute 视锥剔除 + Hi-Z 遮挡剔除驱动的
+`vkCmdDrawIndexedIndirectCount` 多绘制路径。
 
 `vkr_renderer` 是唯一的通用查看器/编辑器可执行文件，通过命令行参数选择模型或场景；
 `.vkrscene` 使用 Glaze JSON 格式，配套 schema 位于 `schemas/vkrscene.schema.json`。

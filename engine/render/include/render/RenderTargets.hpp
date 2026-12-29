@@ -17,6 +17,7 @@ namespace vkr {
 class RenderTargets final {
  public:
   static constexpr std::uint32_t kBloomMipCount = 5;
+  static constexpr std::uint32_t kTaaHistoryCount = 2;
   static constexpr std::array<VkFormat, 4> kPreferredFormats = {
       VK_FORMAT_R8G8B8A8_SRGB,
       VK_FORMAT_A2B10G10R10_UNORM_PACK32,
@@ -109,6 +110,16 @@ class RenderTargets final {
   }
 
   [[nodiscard]]
+  auto TaaImage(std::uint32_t index) const -> VkImage {
+    return index < kTaaHistoryCount ? taa_images_[index].Handle() : VK_NULL_HANDLE;
+  }
+
+  [[nodiscard]]
+  auto TaaView(std::uint32_t index) const -> VkImageView {
+    return index < kTaaHistoryCount ? taa_views_[index].Handle() : VK_NULL_HANDLE;
+  }
+
+  [[nodiscard]]
   auto HiZAvailable() const -> bool {
     return hiz_available_;
   }
@@ -150,6 +161,8 @@ class RenderTargets final {
   std::array<vkw::Image, kBloomMipCount> bloom_images_;
   std::array<vkw::ImageView, kBloomMipCount> bloom_views_;
   std::array<VkExtent2D, kBloomMipCount> bloom_extents_{};
+  std::array<vkw::Image, kTaaHistoryCount> taa_images_;
+  std::array<vkw::ImageView, kTaaHistoryCount> taa_views_;
   vkw::Image hiz_image_;
   vkw::ImageView hiz_view_;
   std::vector<vkw::ImageView> hiz_mip_views_;

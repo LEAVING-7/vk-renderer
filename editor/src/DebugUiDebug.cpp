@@ -159,6 +159,10 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     ImGui::SliderFloat("bloom threshold", &settings.bloom_threshold, 0.0F, 5.0F, "%.2f");
     ImGui::SliderFloat("bloom intensity", &settings.bloom_intensity, 0.0F, 1.0F, "%.2f");
   }
+  ImGui::Checkbox("TAA", &settings.taa_enabled);
+  if (settings.taa_enabled) {
+    ImGui::SliderFloat("TAA blend", &settings.taa_blend, 0.02F, 0.5F, "%.2f");
+  }
   ImGui::Checkbox("Shadows (CSM)", &settings.shadow_enabled);
   ImGui::Checkbox("Hi-Z occlusion cull", &settings.occlusion_culling);
   if (ImGui::Button("Capture screenshot (PPM)")) {

@@ -27,7 +27,7 @@ void main() {
 
     // Reconstruct world position from depth (Vulkan NDC z in [0,1]).
     const vec2 ndc = vec2(2.0 * (float(pixel.x) + 0.5) / frame.viewport_size.x - 1.0,
-                          1.0 - 2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y);
+                          2.0 * (float(pixel.y) + 0.5) / frame.viewport_size.y - 1.0);
     const vec4 world4 = camera.inv_view_proj * vec4(ndc, depth, 1.0);
     const vec3 world_pos = world4.xyz / world4.w;
     const vec3 view_pos = (camera.view * vec4(world_pos, 1.0)).xyz;

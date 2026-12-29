@@ -23,6 +23,7 @@
 #include "render/passes/LightingPass.hpp"
 #include "render/passes/ShadowPass.hpp"
 #include "render/passes/SkyPass.hpp"
+#include "render/passes/TaaPass.hpp"
 #include "render/passes/TonemapPass.hpp"
 #include "render/passes/TransparentPass.hpp"
 
@@ -110,7 +111,8 @@ class Renderer final {
 
  private:
   auto PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
-                            const ShadowCascades &cascades, const FrameData &frame_data) -> bool;
+                            const glm::mat4 &render_view_proj, const ShadowCascades &cascades,
+                            const FrameData &frame_data) -> bool;
   auto EnsureDrawBuffers(std::uint32_t capacity) -> bool;
   void RecordInterFrameBarriers(VkCommandBuffer cmd) const;
   void RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const;
@@ -137,6 +139,7 @@ class Renderer final {
   SkyPass sky_pass_;
   TransparentPass transparent_pass_;
   BloomPass bloom_pass_;
+  TaaPass taa_pass_;
   TonemapPass tonemap_pass_;
   vkw::Sampler post_sampler_;
   FrameResources frame_resources_;
@@ -152,6 +155,12 @@ class Renderer final {
   std::uint32_t last_triangles_ = 0;
   PassTimings pass_timings_{};
   std::uint32_t visibility_parity_ = 0;
+  // TAA temporal state: previous jittered view-projection, ping-pong history
+  // index (last frame's resolved target), and Halton sample counter.
+  glm::mat4 prev_taa_view_proj_{1.0F};
+  std::uint32_t taa_history_index_ = 0;
+  std::uint32_t taa_sample_index_ = 0;
+  bool taa_history_valid_ = false;
   bool initialized_ = false;
 };
 

@@ -11,6 +11,7 @@
 #include "core/Log.hpp"
 #include "core/MathUtil.hpp"
 #include "render/ShaderLayout.hpp"
+#include "render/Taa.hpp"
 #include "vkw/Commands.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
@@ -85,6 +86,14 @@ auto Renderer::Init(RenderWorld &world, VkExtent2D initial_extent, bool vsync) -
     Shutdown();
     return false;
   }
+  if (!taa_pass_.Init(device_, layouts_)) {
+    Shutdown();
+    return false;
+  }
+  prev_taa_view_proj_ = glm::mat4(1.0F);
+  taa_history_index_ = 0;
+  taa_sample_index_ = 0;
+  taa_history_valid_ = false;
   const VkSamplerCreateInfo post_sampler_info{
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = VK_FILTER_LINEAR,
@@ -184,6 +193,15 @@ void Renderer::RecordInterFrameBarriers(VkCommandBuffer cmd) const {
             | vkw::access::kShaderSampledRead,
         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
   }
+  for (std::uint32_t index = 0; index < RenderTargets::kTaaHistoryCount; ++index) {
+    vkw::CmdImageBarrier(
+        device_, cmd, targets_.TaaImage(index), VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+        vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
+        vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
+        vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
+        vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead);
+  }
   if (targets_.HiZAvailable()) {
     vkw::CmdImageBarrier(device_, cmd, targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -263,13 +281,13 @@ void Renderer::RecordTransparentToTonemapBarriers(VkCommandBuffer cmd) const {
 }
 
 auto Renderer::PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
+                                    const glm::mat4 &render_view_proj,
                                     const ShadowCascades &cascades, const FrameData &frame_data)
     -> bool {
   FrameUniforms uniforms{};
-  const glm::mat4 view_proj = input.view.projection * input.view.view;
-  std::memcpy(uniforms.camera.view_proj, glm::value_ptr(view_proj),
+  std::memcpy(uniforms.camera.view_proj, glm::value_ptr(render_view_proj),
               sizeof(uniforms.camera.view_proj));
-  const glm::mat4 inv_view_proj = glm::inverse(view_proj);
+  const glm::mat4 inv_view_proj = glm::inverse(render_view_proj);
   std::memcpy(uniforms.camera.inv_view_proj, glm::value_ptr(inv_view_proj),
               sizeof(uniforms.camera.inv_view_proj));
   std::memcpy(uniforms.camera.view, glm::value_ptr(input.view.view),
@@ -337,6 +355,10 @@ auto Renderer::Render(FrameInput &input) -> Result {
     if (!targets_.Create(device_, allocator_, uploader_, frame_loop_.Extent(), gbuffer_formats_)) {
       return Result::kFailure;
     }
+    prev_taa_view_proj_ = glm::mat4(1.0F);
+    taa_history_index_ = 0;
+    taa_sample_index_ = 0;
+    taa_history_valid_ = false;
   }
   const std::uint32_t object_count = std::max(world_->ObjectHighWater(), 1U);
   if (object_count > frame_resources_.Capacity() || object_count > world_->ObjectCapacity()) {
@@ -377,6 +399,19 @@ auto Renderer::Render(FrameInput &input) -> Result {
     last_triangles_ = gpu_counts[FrameResources::kVisibleTriangleIndex];
   }
 
+  const VkExtent2D extent = frame_loop_.Extent();
+  const bool taa_active = settings.taa_enabled && settings.debug_mode == 0;
+  glm::mat4 render_projection = input.view.projection;
+  glm::vec2 jitter_px(0.0F);
+  if (taa_active) {
+    jitter_px = TaaJitterPixels(taa_sample_index_);
+    render_projection =
+        ApplyProjectionJitter(input.view.projection, jitter_px, static_cast<float>(extent.width),
+                              static_cast<float>(extent.height));
+  }
+  const glm::mat4 base_view_proj = input.view.projection * input.view.view;
+  const glm::mat4 render_view_proj = render_projection * input.view.view;
+
   const LightDesc &primary_light = world_->PrimaryLight();
   const float light_length = glm::length(primary_light.direction);
   const glm::vec3 light_dir = light_length > 0.0F ? primary_light.direction / light_length
@@ -388,11 +423,10 @@ auto Renderer::Render(FrameInput &input) -> Result {
     has_shadow_bounds = world_->ComputeWorldBounds(shadow_bounds_min, shadow_bounds_max, false);
   }
   const ShadowCascades cascades =
-      FitShadowCascades(input.view.view, input.view.projection, input.view.eye, light_dir,
+      FitShadowCascades(input.view.view, render_projection, input.view.eye, light_dir,
                         input.view.near_plane, input.view.far_plane, has_shadow_bounds,
                         shadow_bounds_min, shadow_bounds_max);
 
-  const VkExtent2D extent = frame_loop_.Extent();
   FrameData frame_data{};
   frame_data.viewport_size[0] = static_cast<float>(extent.width);
   frame_data.viewport_size[1] = static_cast<float>(extent.height);
@@ -425,7 +459,20 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.instance_table = world_->InstanceAddress(frame.slot);
   frame_data.light_table = world_->LightAddress(frame.slot);
   frame_data.light_count = world_->LightCount();
-  if (!PrepareFrameUniforms(frame.slot, input, cascades, frame_data)) {
+  const glm::mat4 prev_taa_view_proj =
+      taa_history_valid_ ? prev_taa_view_proj_ : glm::mat4(1.0F);
+  std::memcpy(frame_data.prev_view_proj, glm::value_ptr(prev_taa_view_proj),
+              sizeof(frame_data.prev_view_proj));
+  frame_data.taa_params[0] = taa_active && taa_history_valid_ ? 1.0F : 0.0F;
+  frame_data.taa_params[1] = std::clamp(settings.taa_blend, 0.01F, 1.0F);
+  // Current projection jitter in NDC; the TAA shader adds it back after
+  // reprojecting with the previous unjittered view-projection so static
+  // pixels map to themselves and accumulate sub-pixel coverage.
+  frame_data.taa_params[2] =
+      taa_active ? 2.0F * jitter_px.x / static_cast<float>(extent.width) : 0.0F;
+  frame_data.taa_params[3] =
+      taa_active ? 2.0F * jitter_px.y / static_cast<float>(extent.height) : 0.0F;
+  if (!PrepareFrameUniforms(frame.slot, input, render_view_proj, cascades, frame_data)) {
     return Result::kFailure;
   }
 
@@ -518,13 +565,37 @@ auto Renderer::Render(FrameInput &input) -> Result {
                            targets_.AoView(), input.outlines, frame.slot, camera_indirect);
   RecordTransparentToTonemapBarriers(cmd);
   profiler_.Write(cmd, frame.slot, 7, device_);
+
+  VkImageView scene_view = targets_.HdrView();
+  std::uint32_t taa_write_index = 0;
+  if (taa_active) {
+    taa_write_index = taa_history_index_ ^ 1U;
+    // Depth attachment reads from transparent/sky/lighting must be visible to
+    // the TAA fragment shader's sampled depth fetch.
+    vkw::CmdImageBarrier(
+        device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
+        VK_IMAGE_LAYOUT_GENERAL,
+        vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests | vkw::stage::kFragmentShader,
+        vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite
+            | vkw::access::kShaderSampledRead,
+        vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
+    taa_pass_.Record(cmd, device_, extent, targets_.HdrView(), targets_.DepthView(),
+                     targets_.TaaView(taa_history_index_), targets_.TaaView(taa_write_index),
+                     post_sampler_.Handle(), frame_resources_, context_.Bindless(), frame.slot);
+    // TAA resolve output feeds bloom prefilter and tonemap sampling.
+    vkw::CmdImageBarrier(device_, cmd, targets_.TaaImage(taa_write_index), VK_IMAGE_ASPECT_COLOR_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
+                         vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
+    scene_view = targets_.TaaView(taa_write_index);
+  }
   if (bloom_active) {
     bloom_pass_.Record(cmd, device_, targets_, frame_resources_, post_sampler_.Handle(),
-                       frame.slot);
+                       scene_view, frame.slot);
   }
 
   vkw::CmdTransitionSwapchainToGeneral(device_, cmd, frame_loop_.Swapchain().Image());
-  tonemap_pass_.Record(cmd, device_, extent, targets_.HdrView(), targets_.BloomView(0),
+  tonemap_pass_.Record(cmd, device_, extent, scene_view, targets_.BloomView(0),
                        post_sampler_.Handle(), frame_loop_.Swapchain().ImageView(),
                        frame_resources_, context_.Bindless(), frame.slot);
   // Tonemap -> overlay: the same swapchain image is read/written by the UI.
@@ -574,6 +645,15 @@ auto Renderer::Render(FrameInput &input) -> Result {
     return Result::kSkipped;
   }
   ++frames_presented_;
+  if (taa_active) {
+    prev_taa_view_proj_ = base_view_proj;
+    taa_history_index_ = taa_write_index;
+    taa_history_valid_ = true;
+    taa_sample_index_ = (taa_sample_index_ + 1U) % kTaaSampleCount;
+  } else {
+    taa_history_valid_ = false;
+    taa_sample_index_ = 0;
+  }
   const double frame_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start)
           .count();
@@ -598,7 +678,12 @@ void Renderer::Shutdown() {
   profiler_.Shutdown();
   frame_resources_.Shutdown();
   visibility_parity_ = 0;
+  prev_taa_view_proj_ = glm::mat4(1.0F);
+  taa_history_index_ = 0;
+  taa_sample_index_ = 0;
+  taa_history_valid_ = false;
   bloom_pass_.Shutdown();
+  taa_pass_.Shutdown();
   tonemap_pass_.Shutdown();
   transparent_pass_.Shutdown();
   sky_pass_.Shutdown();

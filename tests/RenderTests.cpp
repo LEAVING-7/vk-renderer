@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "render/RenderWorld.hpp"
 #include "render/RenderTypes.hpp"
 #include "render/ShadowCascades.hpp"
+#include "render/Taa.hpp"
 
 namespace vkr::test {
 namespace {
@@ -36,6 +38,39 @@ auto MakeMeshDesc(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &ind
 }
 
 }  // namespace
+
+TEST_CASE("TaaJitterProjectionShiftsNdcBySubpixelOffset") {
+  const float width = 1280.0F;
+  const float height = 720.0F;
+  const glm::mat4 projection = MatPerspective(glm::radians(60.0F), width / height, 0.1F, 100.0F);
+  const glm::vec3 view_point(0.4F, -0.2F, -3.0F);
+  const glm::vec4 base_clip = projection * glm::vec4(view_point, 1.0F);
+  const glm::vec2 base_ndc = glm::vec2(base_clip) / base_clip.w;
+
+  const glm::vec2 jitter(0.25F, -0.5F);
+  const glm::mat4 jittered = ApplyProjectionJitter(projection, jitter, width, height);
+  const glm::vec4 clip = jittered * glm::vec4(view_point, 1.0F);
+  const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+  CHECK((ndc.x - base_ndc.x) == doctest::Approx(2.0F * jitter.x / width).epsilon(1e-5F));
+  CHECK((ndc.y - base_ndc.y) == doctest::Approx(2.0F * jitter.y / height).epsilon(1e-5F));
+
+  // The jitter cycle spans both axes and stays within one pixel.
+  float min_x = 1.0F;
+  float max_x = -1.0F;
+  float min_y = 1.0F;
+  float max_y = -1.0F;
+  for (std::uint32_t i = 0; i < kTaaSampleCount; ++i) {
+    const glm::vec2 offset = TaaJitterPixels(i);
+    CHECK(std::abs(offset.x) <= 0.5F);
+    CHECK(std::abs(offset.y) <= 0.5F);
+    min_x = std::min(min_x, offset.x);
+    max_x = std::max(max_x, offset.x);
+    min_y = std::min(min_y, offset.y);
+    max_y = std::max(max_y, offset.y);
+  }
+  CHECK(max_x - min_x > 0.8F);
+  CHECK(max_y - min_y > 0.8F);
+}
 
 TEST_CASE("ShadowCascadesFitAndCoverSlices") {
   const glm::vec3 eye(0.0F, 2.0F, 8.0F);

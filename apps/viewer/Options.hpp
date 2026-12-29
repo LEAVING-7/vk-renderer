@@ -24,6 +24,7 @@ struct Options {
   bool auto_rotate = false;
   bool shadow_enabled = true;
   bool occlusion_culling = false;
+  bool taa_enabled = true;
   std::optional<float> animation_time;
   bool capture_screenshot = false;
 };

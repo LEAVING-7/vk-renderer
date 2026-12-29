@@ -114,14 +114,14 @@ void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
 
 void BloomPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                        const RenderTargets &targets, const FrameResources &resources,
-                       VkSampler sampler, std::uint32_t slot) {
+                       VkSampler sampler, VkImageView source_view, std::uint32_t slot) {
   if (!prefilter_pipeline_ || !downsample_pipeline_ || !upsample_pipeline_
       || targets.BloomView(0) == VK_NULL_HANDLE) {
     return;
   }
   constexpr std::uint32_t kMips = RenderTargets::kBloomMipCount;
 
-  RecordPass(cmd, device, prefilter_pipeline_, resources, slot, targets.HdrView(), sampler,
+  RecordPass(cmd, device, prefilter_pipeline_, resources, slot, source_view, sampler,
              targets.BloomView(0), targets.BloomExtent(0), false);
   BloomImageBarrier(device, cmd, targets.BloomImage(0));
   for (std::uint32_t mip = 1; mip < kMips; ++mip) {

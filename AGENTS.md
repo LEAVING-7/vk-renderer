@@ -8,8 +8,8 @@
 基于 `vkwrap`（Vulkan 1.4 薄封装）的 3D 渲染器 / 游戏引擎骨架：SDL3 窗口 +
 swapchain + 深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、
 EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + Forward 透明 +
-正式 IBL + 级联阴影 + 屏幕空间 AO + 独立 Sky/环境背景 + HDR Bloom + ACES/sRGB tonemap，
-并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
+正式 IBL + 级联阴影 + 屏幕空间 AO + 独立 Sky/环境背景 + TAA + HDR Bloom + ACES/sRGB
+tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
 
 架构按游戏引擎模块拆分，每个模块一个静态库，依赖方向由 CMake 强制：
 
@@ -56,8 +56,9 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
   - `RenderView`/`RenderTypes`：view/projection/eye/near/far 与 `RenderSettings`、
     `RenderTargetHandle` 等渲染接口类型。
   - `Overlay`：`RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现它）。
-  - `RenderTargets`（含 Hi-Z mip 链与 5 级 Bloom 降采样链）、`FrameResources`、`DrawList`、
-    `PassLayouts`、`ShadowCascades`、`Capture`，`passes/` 下普通类 pass（无虚基类）与内部头。
+  - `RenderTargets`（含 Hi-Z mip 链、5 级 Bloom 降采样链与两份 TAA history ping-pong 目标）、
+    `FrameResources`、`DrawList`、`PassLayouts`、`ShadowCascades`、`Capture`、`Taa`（Halton
+    jitter/投影偏移辅助），`passes/` 下普通类 pass（无虚基类）与内部头。
   - 渲染子 pass 使用 `RenderWorld` 的单一共享 vertex/index arena；mesh 增删通过
     `RangeAllocator` 增量分配区间，顶点/索引保持 mesh 内相对值，`CullItem.vertex_offset`
     与 indirect 命令传递偏移；`Renderer` 在帧命令缓冲开头调用
@@ -214,6 +215,7 @@ cmake --build --preset win-mingw-release
   4 粗糙度 / 5 世界空间棋盘格），也可在调试窗口切换。
 - `--turntable`：启动即开启轨道模式自动旋转（转盘展示）。
 - `--no-shadows`：禁用方向光级联阴影（默认开启，调试窗口也可切换）。
+- `--no-taa`：禁用 TAA（默认开启，调试窗口也可切换）。
 - `--occlusion`：启动时开启两阶段 Hi-Z 遮挡剔除（默认关闭，调试窗口也可切换）。
 - `--anim-time <sec>`：启动时把首个动画定位到指定时间（静态姿势验证用）。
 - `--capture`：等所有 pending mesh 上传完成（`RenderWorld::HasPendingMeshUploads()`
@@ -246,9 +248,9 @@ engine/
               EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
   asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
   render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
-              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout
+              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa
               include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
-              Ao/Lighting/Sky/Transparent/Bloom/Tonemap）
+              Ao/Lighting/Sky/Transparent/Taa/Bloom/Tonemap）
   world/      Components/World/Transform/TransformSystem/RenderSync/Serialization/
               SceneFormat/SceneSchema
   animation/  AnimationSystem
@@ -264,7 +266,7 @@ shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
               material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
-              shadow/gbuffer/ao/lighting/sky/forward/highlight/bloom/tonemap 与
+              shadow/gbuffer/ao/lighting/sky/forward/highlight/taa/bloom/tonemap 与
               bake_irradiance/prefilter/dfg + fullscreen.vert
 third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze / doctest 子模块
 tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
@@ -319,26 +321,31 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   对象 buffer 与 FrameResources 间接绘制 buffer 容量按 2 的幂倍增
   （`core/Grow.hpp::GrowCapacity`，最小 64）。只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
-  （depth/GBuffer/HDR/shadow/AO/Hi-Z）；各 pass 之间的 barrier 统一在 `Renderer::Record`
-  系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
+  （depth/GBuffer/HDR/shadow/AO/Bloom/TAA history/Hi-Z）；各 pass 之间的 barrier 统一在
+  `Renderer::Record` 系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
   `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
   Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
   Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
-  Lighting→Sky→Transparent、Transparent→Bloom/Tonemap、Bloom 内部各 mip 读写、Tonemap→Overlay、
-  Overlay→capture transfer、capture→present。
+  Lighting→Sky→Transparent、Transparent→TAA/Bloom/Tonemap、TAA 内部 depth/HDR 采样与
+  输出写→采样、Bloom 内部各 mip 读写、Tonemap→Overlay、Overlay→capture transfer、
+  capture→present。
   `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
-  barrier。swapchain、HDR 与 cull/Hi-Z 路径均已通过 synchronization validation。
+  barrier。swapchain、HDR、TAA 与 cull/Hi-Z 路径均已通过 synchronization validation。
 - **绑定模型**：三个 descriptor set：
   - Set 0 Frame（每槽位 3 个 UBO：Camera/Frame/Lighting，256 字节对齐子区段）；
   - Set 1 Pass（**push descriptors**，所有 pass 共用布局：binding 0-4 GBuffer RT0-3 +
     depth，5 级联阴影 `sampler2DArrayShadow`，6 HDR 采样，7 AO，8 为 occlusion cull
-    使用的 Hi-Z 采样，9 为 Bloom/Tonemap 的 `sampler2D` 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
+    使用的 Hi-Z 采样，9 为 Bloom/Tonemap 的 `sampler2D` 采样，10 为 TAA history 的
+    `sampler2D` 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
     两个 set layout，compute push constant range 64 字节，不绑定 set 2）。
   - Set 2 Bindless（sampled 2D images[1024]、storage images[64]、storage buffers[64]、
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
   - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
-    buffer device address 写入 `FrameData.material_table`；局部光源使用每帧槽位双缓冲
+    buffer device address 写入 `FrameData.material_table`；`FrameData` 另含
+    `post_params`（sky/bloom 参数）、`prev_view_proj`（上一帧未 jitter 的 view-projection）
+    与 `taa_params`（history 有效标志、当前帧混合权重、当前 NDC jitter 补偿）；
+    局部光源使用每帧槽位双缓冲
     host-visible SSBO（最多 256 个 `GpuLightData` × 64 字节），每帧 `UploadLights(slot)`
     打包点光/聚光并在 `FrameData.light_table`/`light_count` 中传递；方向光单独保留在
     `LightingData` 中供 CSM 使用。`RenderWorld` 持有按稳定
@@ -349,8 +356,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
 - **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联，逐级联列表) → [Hi-Z
   开启时: Phase1 (上一帧可见集合写 GBuffer+depth) → Hi-Z → OcclusionCull → Phase2 (补画
-  新可见物体)] → GBuffer → AO → Lighting → Sky → Transparent + Highlight → Bloom → Tonemap
-  → Overlay → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
+  新可见物体)] → GBuffer → AO → Lighting → Sky → Transparent + Highlight → TAA → Bloom →
+  Tonemap → Overlay → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
   transparent 始终使用同一 cull 集的 indirect count 绘制。
   - GBuffer 采用紧凑 20 B/px 布局，并在创建前查询格式支持（不支持时回退 16F）：
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
@@ -398,15 +405,29 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     视线并采样 GGX 预滤波 cubemap 的 mip0 作为 studio 背景，强度来自
     `RenderSettings::sky_intensity`；`sky_enabled` 关闭或 debug 视图时跳过并保留
     lighting 的 `clear_color` 分支。
-  - Bloom 在 Transparent 之后、Tonemap 之前运行：`RenderTargets` 维护 5 级半分辨率
-    R16G16B16A16F 目标；prefilter 对 HDR 做 13-tap 降采样与软膝阈值过滤（threshold 来自
+  - TAA 在 Transparent 之后、Bloom/Tonemap 之前运行（`TaaPass` + `taa.frag`；debug 视图
+    或关闭 `taa_enabled` 时自动跳过并恢复未 jitter 投影）：每帧用 16 步 Halton(2,3)
+    亚像素 jitter 偏移投影矩阵（`Taa.hpp::TaaJitterPixels/ApplyProjectionJitter`），
+    `RenderTargets` 维护两份全分辨率 R16G16B16A16F ping-pong history 目标；resolve 用
+    上一帧**未 jitter** 的 view-projection 重投影，并加回当前 NDC jitter 使静态相机/像素
+    映射到自身以累积亚像素覆盖；history 先做 3×3 邻域 min/max + 方差裁剪（variance
+    gamma 1.25）抑制 ghosting，再结合 edge-preserving 深度 disocclusion（history alpha
+    存线性深度，平坦区域深度不匹配时丢弃 history，高对比边缘保留累积），最后按
+    `taa_blend`（默认 0.1）与当前帧混合。resize/首次帧/TAA 重新开启会重置 history；
+    TAA 输出馈入 Bloom 与 Tonemap。当前仅相机 reprojection，动态物体与透明尚无逐物体
+    motion vector。
+  - Bloom 在 TAA 之后、Tonemap 之前运行：`RenderTargets` 维护 5 级半分辨率
+    R16G16B16A16F 目标；prefilter 对 HDR（TAA 开启时为 TAA 输出，否则为原始 HDR）做
+    13-tap 降采样与软膝阈值过滤（threshold 来自
     `FrameData.post_params.y`），逐级 13-tap downsample，再用 9-tap tent filter 以
     additive blend 逐级 upsample 回 mip0；Tonemap 在 ACES 前加上 `bloom * post_params.z`
     （`RenderSettings::bloom_enabled/bloom_intensity/bloom_threshold`），关闭时跳过
     Bloom pass 且不出现在 debug 视图。`FrameData.post_params` 为
     `(sky_intensity, bloom_threshold, bloom_intensity, 0)`。
-  - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码）；
-    清屏色在 CPU 侧 sRGB→linear 后传入，保证最终显示色一致。
+  - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码），
+    其 HDR 采样来自 TAA 结果或原始 HDR；清屏色在 CPU 侧 sRGB→linear 后传入，保证最终
+    显示色一致。lighting/AO 的像素→NDC 重建使用 Vulkan 约定（framebuffer 行 0 对应
+    NDC y = -1，`ndc.y = 2*(py+0.5)/height - 1`）。
 - **上传**：单层 mip0 优先 `vkw::UploadImageDataHostCopy`（不可用时回退 staging），
   KTX2 多 mip staging 按 offset 直接写入、无 `concat`；纹理上传仅在帧前
   `RenderWorld::Commit` 中 flush（不等待），帧提交通过 timeline semaphore 等待上传器，
@@ -420,7 +441,7 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `Action` 和指针状态，`Application`/sample 消费映射结果驱动相机。`DebugUi::Init`
   后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
   提供 “Hi-Z occlusion cull”、Sky background / sky intensity、Bloom / threshold /
-  intensity 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
+  intensity、TAA / TAA blend 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
   窗口显示资产/实体/顶点统计与 GPU 可见 draw calls/triangles；Scene 窗口提供
   Add instance、Add point light / Add spot light、实体树和资产 unload 按钮；Inspector
   编辑实体组件（含点光/聚光颜色、强度、范围与锥角）。
@@ -451,9 +472,10 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 - [ ] **Clustered lighting / 局部光源阴影**：点光源与聚光灯直接光照已实现（每帧槽位
   SSBO + `shaders/common/lighting.glsl` 全量循环，`PointLight`/`SpotLight` 经 `RenderSync`
   同步，最多 256 盏）；后续改为 clustered/tiled 分配，并增加点光立方阴影与聚光阴影贴图。
-- [ ] **TAA / 自动曝光**：TAA（motion vector / reprojection）与独立自动曝光 pass 尚未实现；
-  当前 Bloom 与独立 Sky pass 已接入，曝光仍由 `RenderSettings::exposure` 手动传入并在
-  tonemap 中完成 ACES。
+- [ ] **TAA 动态/透明 motion vector · 自动曝光**：TAA 已实现相机 reprojection、邻域裁剪
+  与 edge-preserving 深度 disocclusion，但动态物体与透明尚无逐物体 motion vector；
+  独立自动曝光 pass 尚未实现，曝光仍由 `RenderSettings::exposure` 手动传入并在 tonemap
+  中完成 ACES。
 - [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，
   允许 GBuffer 作为 transient attachment；提供关闭 AO 等邻域效果的开关，并在真机测带宽，
   必要时再评估 forward+。
@@ -475,15 +497,15 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 - **自动化测试与 CI**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
   `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`）并通过 CTest 运行（World/TransformSystem/
-  序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/slot 复用/资产路径与动画
-  暂停行为）；可用
+  序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/TAA jitter/slot 复用/
+  资产路径与动画暂停行为）；可用
   `ctest --test-dir build/<preset> --output-on-failure` 或 `build/.../tests/vkr_tests.exe`
   直接运行。`.github/workflows/ci.yml` 在 Windows runner 上构建 Debug/Release 并跑测试，
   检测到 Vulkan 设备时再以 `VK_LAYER_VALIDATE_SYNC=1` 跑 `--frames --capture` 与
   `sample_game` 冒烟。
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
   synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、
-  多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize 路径都应在
-  validation 下无错误、退出无对象泄漏。
+  `--no-taa`、多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize
+  路径都应在 validation 下无错误、退出无对象泄漏。
 - **画面回归**：重构前基线截图保存在本地临时目录用于像素对比；相机组件由 glTF 矩阵
   提取 TRS 驱动，初始视角与旧版存在亚像素数值差异，属于预期。
