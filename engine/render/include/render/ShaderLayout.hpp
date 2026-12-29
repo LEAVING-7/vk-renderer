@@ -38,14 +38,17 @@ struct FrameData {
   std::uint64_t light_table = 0;       // frame slot local light buffer device address
   std::uint32_t light_count = 0;       // active point/spot lights in light_table
   std::uint32_t light_pad0 = 0;
+  // x: sky intensity, y: bloom threshold, z: bloom intensity (0 = off), w: unused
+  float post_params[4] = {};
 };
 
-static_assert(sizeof(FrameData) == 112);
+static_assert(sizeof(FrameData) == 128);
 static_assert(offsetof(FrameData, env2_indices) == 64);
 static_assert(offsetof(FrameData, material_table) == 80);
 static_assert(offsetof(FrameData, instance_table) == 88);
 static_assert(offsetof(FrameData, light_table) == 96);
 static_assert(offsetof(FrameData, light_count) == 104);
+static_assert(offsetof(FrameData, post_params) == 112);
 
 // GLSL layout mirror of one local light (point/spot, 64 bytes), addressed by
 // buffer device address from FrameData::light_table.
@@ -137,6 +140,7 @@ static_assert(offsetof(CullItem, vertex_offset) == 68);
 
 inline constexpr std::uint32_t kCullFlagNoBounds = 1U;
 inline constexpr std::uint32_t kCullFlagInactive = 2U;
+inline constexpr std::uint32_t kCullFlagNoShadowCast = 4U;  // helper/ground geometry
 
 inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index) -> InstanceData {
   const glm::mat4 normal = NormalMatrix(world);

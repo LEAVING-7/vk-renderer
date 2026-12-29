@@ -24,6 +24,13 @@ struct RenderSettings {
   // Post/lighting controls.
   float exposure = 1.2F;
   float env_intensity = 0.8F;
+  // Environment background (sky) pass.
+  bool sky_enabled = true;
+  float sky_intensity = 0.6F;
+  // HDR bloom applied before ACES tonemapping.
+  bool bloom_enabled = true;
+  float bloom_threshold = 1.0F;
+  float bloom_intensity = 0.1F;
   // Turntable: slowly orbits the camera azimuth in Orbit mode.
   bool auto_rotate = false;
   float rotate_speed = 30.0F;  // degrees per second

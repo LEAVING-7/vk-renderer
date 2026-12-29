@@ -32,11 +32,15 @@ vec3 LinearToSrgb(vec3 linear) {
 
 void main() {
     const ivec2 pixel = ivec2(gl_FragCoord.xy);
-    const vec3 color = texelFetch(hdr_target, pixel, 0).rgb;
+    vec3 color = texelFetch(hdr_target, pixel, 0).rgb;
     const int debug_mode = int(frame.misc.z + 0.5);
     if (debug_mode != 0) {
         out_color = vec4(LinearToSrgb(color), 1.0);
         return;
+    }
+    if (frame.post_params.z > 0.0) {
+        const vec3 bloom = texture(bloom_texture, v_uv).rgb;
+        color += bloom * frame.post_params.z;
     }
     const vec3 tone_mapped = AceFilmic(color * frame.misc.w);
     out_color = vec4(LinearToSrgb(tone_mapped), 1.0);

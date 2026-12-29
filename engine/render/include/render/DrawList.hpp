@@ -33,6 +33,7 @@ struct DrawItem {
   glm::vec4 bounds_min{};     // world-space AABB for Hi-Z screen/depth bounds
   glm::vec4 bounds_max{};
   bool has_bounds = false;
+  bool excluded_from_fit = false;
   bool active = false;
   float sort_depth = 0.0F;              // view-space z (more negative = farther)
   std::uint32_t transparent_index = 0;  // position in back-to-front order

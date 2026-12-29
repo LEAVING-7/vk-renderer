@@ -114,6 +114,7 @@ auto DrawList::Build(const RenderWorld &render_world, const glm::mat4 &view_matr
       item.bounds_min = bounds_min;
       item.bounds_max = bounds_max;
       item.has_bounds = has_bounds;
+      item.excluded_from_fit = primitive.excluded_from_fit;
       item.active = active;
       item.sort_depth = sort_depth;
       item.transparent_index = 0;
@@ -152,6 +153,9 @@ auto DrawList::Write(RenderWorld &render_world, std::uint32_t slot) -> bool {
     std::uint32_t flags = item.has_bounds ? 0U : kCullFlagNoBounds;
     if (!item.active) {
       flags |= kCullFlagInactive;
+    }
+    if (item.excluded_from_fit) {
+      flags |= kCullFlagNoShadowCast;
     }
     cull_item_scratch_[i] = CullItem{
         .center_radius = item.center_radius,

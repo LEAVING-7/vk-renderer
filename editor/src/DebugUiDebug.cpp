@@ -150,6 +150,15 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::Separator();
   ImGui::TextUnformatted("Rendering");
   RenderSettings &settings = *context.settings;
+  ImGui::Checkbox("Sky background", &settings.sky_enabled);
+  if (settings.sky_enabled) {
+    ImGui::SliderFloat("sky intensity", &settings.sky_intensity, 0.0F, 3.0F, "%.2f");
+  }
+  ImGui::Checkbox("Bloom", &settings.bloom_enabled);
+  if (settings.bloom_enabled) {
+    ImGui::SliderFloat("bloom threshold", &settings.bloom_threshold, 0.0F, 5.0F, "%.2f");
+    ImGui::SliderFloat("bloom intensity", &settings.bloom_intensity, 0.0F, 1.0F, "%.2f");
+  }
   ImGui::Checkbox("Shadows (CSM)", &settings.shadow_enabled);
   ImGui::Checkbox("Hi-Z occlusion cull", &settings.occlusion_culling);
   if (ImGui::Button("Capture screenshot (PPM)")) {

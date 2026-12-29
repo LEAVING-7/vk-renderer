@@ -58,7 +58,8 @@ void main() {
         atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
     }
 
-    if (pc.shadow_enabled != 0u && item.category != kTransparentCategory) {
+    if (pc.shadow_enabled != 0u && item.category != kTransparentCategory &&
+        (item.flags & kCullFlagNoShadowCast) == 0u) {
         for (uint cascade = 0u; cascade < kShadowCascadeCount; ++cascade) {
             bool shadow_visible = no_bounds;
             if (!no_bounds) {

@@ -21,7 +21,8 @@ class TonemapPass final {
   void Shutdown();
 
   void Record(VkCommandBuffer cmd, const vkw::Device &device, VkExtent2D extent,
-              VkImageView hdr_view, VkImageView swapchain_view, const FrameResources &resources,
+              VkImageView hdr_view, VkImageView bloom_view, VkSampler bloom_sampler,
+              VkImageView swapchain_view, const FrameResources &resources,
               const BindlessResources &bindless, std::uint32_t slot);
 
  private:

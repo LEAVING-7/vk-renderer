@@ -719,6 +719,16 @@ auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd,
               "world.indices", index_growth_copied);
 }
 
+auto RenderWorld::HasPendingMeshUploads() const -> bool {
+  for (const MeshHandle handle : pending_mesh_uploads_) {
+    const MeshSlot *mesh = meshes_.Get(handle);
+    if (mesh != nullptr && !mesh->uploaded) {
+      return true;
+    }
+  }
+  return false;
+}
+
 auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
                                 std::uint64_t retire_timeline_value,
                                 std::size_t budget_bytes) -> bool {

@@ -9,7 +9,7 @@ struct CullItem {
     uint first_index;
     uint category;
     uint local_index;
-    uint flags;  // bit0: no bounds, always keep; bit1: inactive/hidden
+    uint flags;  // bit0: no bounds, always keep; bit1: inactive/hidden; bit2: no shadow cast
     int vertex_offset;
     uint pad1;
     uint pad2;
@@ -61,6 +61,7 @@ const uint kVisibleTriangleIndex = 9u;
 const uint kShadowDrawCountIndex = 10u;
 const uint kCullFlagNoBounds = 1u;
 const uint kCullFlagInactive = 2u;
+const uint kCullFlagNoShadowCast = 4u;
 
 void ExtractFrustumPlanes(mat4 vp, out vec4 planes[6]) {
     const vec4 row0 = vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);

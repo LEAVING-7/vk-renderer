@@ -8,8 +8,8 @@
 基于 `vkwrap`（Vulkan 1.4 薄封装）的 3D 渲染器 / 游戏引擎骨架：SDL3 窗口 +
 swapchain + 深度附件动态渲染，cgltf 导入场景、PNG/KTX2 材质纹理、GLM 线性代数、
 EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + Forward 透明 +
-正式 IBL + 级联阴影 + 屏幕空间 AO + ACES/sRGB tonemap，并带 compute 视锥剔除与
-两阶段 Hi-Z 遮挡剔除。
+正式 IBL + 级联阴影 + 屏幕空间 AO + 独立 Sky/环境背景 + HDR Bloom + ACES/sRGB tonemap，
+并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
 
 架构按游戏引擎模块拆分，每个模块一个静态库，依赖方向由 CMake 强制：
 
@@ -56,8 +56,8 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
   - `RenderView`/`RenderTypes`：view/projection/eye/near/far 与 `RenderSettings`、
     `RenderTargetHandle` 等渲染接口类型。
   - `Overlay`：`RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现它）。
-  - `RenderTargets`（含 Hi-Z mip 链）、`FrameResources`、`DrawList`、`PassLayouts`、
-    `ShadowCascades`、`Capture`，`passes/` 下普通类 pass（无虚基类）与内部头。
+  - `RenderTargets`（含 Hi-Z mip 链与 5 级 Bloom 降采样链）、`FrameResources`、`DrawList`、
+    `PassLayouts`、`ShadowCascades`、`Capture`，`passes/` 下普通类 pass（无虚基类）与内部头。
   - 渲染子 pass 使用 `RenderWorld` 的单一共享 vertex/index arena；mesh 增删通过
     `RangeAllocator` 增量分配区间，顶点/索引保持 mesh 内相对值，`CullItem.vertex_offset`
     与 indirect 命令传递偏移；`Renderer` 在帧命令缓冲开头调用
@@ -216,7 +216,9 @@ cmake --build --preset win-mingw-release
 - `--no-shadows`：禁用方向光级联阴影（默认开启，调试窗口也可切换）。
 - `--occlusion`：启动时开启两阶段 Hi-Z 遮挡剔除（默认关闭，调试窗口也可切换）。
 - `--anim-time <sec>`：启动时把首个动画定位到指定时间（静态姿势验证用）。
-- `--capture`：第一帧后回读交换链写出 `screenshot_ui_<n>.ppm`（调试窗口按钮同功能）。
+- `--capture`：等所有 pending mesh 上传完成（`RenderWorld::HasPendingMeshUploads()`
+  为 false）后回读交换链写出 `screenshot_ui_<n>.ppm`（调试窗口按钮同功能），避免预算
+  上传期间截到半成品场景。
 - `--screenshot <frames>`：传给截图层的帧列表，例如 `0`、`1,3`、`0-4-2` 或 `all`。
 - `--screenshot-dir <dir>`：截图输出目录，默认当前工作目录，不存在时自动创建。
 - `--screenshot-format <format>`：截图层色彩格式设置，默认使用 swapchain 色彩空间。
@@ -246,7 +248,7 @@ engine/
   render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
               FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout
               include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
-              Ao/Lighting/Transparent/Tonemap）
+              Ao/Lighting/Sky/Transparent/Bloom/Tonemap）
   world/      Components/World/Transform/TransformSystem/RenderSync/Serialization/
               SceneFormat/SceneSchema
   animation/  AnimationSystem
@@ -262,7 +264,7 @@ shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
               material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
-              shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与
+              shadow/gbuffer/ao/lighting/sky/forward/highlight/bloom/tonemap 与
               bake_irradiance/prefilter/dfg + fullscreen.vert
 third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze / doctest 子模块
 tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
@@ -322,14 +324,15 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
   Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
   Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
-  Transparent→Tonemap、Tonemap→Overlay、Overlay→capture transfer、capture→present。
+  Lighting→Sky→Transparent、Transparent→Bloom/Tonemap、Bloom 内部各 mip 读写、Tonemap→Overlay、
+  Overlay→capture transfer、capture→present。
   `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
   barrier。swapchain、HDR 与 cull/Hi-Z 路径均已通过 synchronization validation。
 - **绑定模型**：三个 descriptor set：
   - Set 0 Frame（每槽位 3 个 UBO：Camera/Frame/Lighting，256 字节对齐子区段）；
   - Set 1 Pass（**push descriptors**，所有 pass 共用布局：binding 0-4 GBuffer RT0-3 +
     depth，5 级联阴影 `sampler2DArrayShadow`，6 HDR 采样，7 AO，8 为 occlusion cull
-    使用的 Hi-Z 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
+    使用的 Hi-Z 采样，9 为 Bloom/Tonemap 的 `sampler2D` 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
     两个 set layout，compute push constant range 64 字节，不绑定 set 2）。
   - Set 2 Bindless（sampled 2D images[1024]、storage images[64]、storage buffers[64]、
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
@@ -346,8 +349,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
 - **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联，逐级联列表) → [Hi-Z
   开启时: Phase1 (上一帧可见集合写 GBuffer+depth) → Hi-Z → OcclusionCull → Phase2 (补画
-  新可见物体)] → GBuffer → AO → Lighting → Transparent + Highlight → Tonemap → Overlay
-  → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
+  新可见物体)] → GBuffer → AO → Lighting → Sky → Transparent + Highlight → Bloom → Tonemap
+  → Overlay → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
   transparent 始终使用同一 cull 集的 indirect count 绘制。
   - GBuffer 采用紧凑 20 B/px 布局，并在创建前查询格式支持（不支持时回退 16F）：
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
@@ -361,7 +364,9 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     frustum compute 对相机与 3 个阴影级联分别做包围球测试，用原子计数器把 indirect
     命令紧凑写入按 category 与逐级联阴影分区的共享 args buffer；transparent 分类保留
     CPU 远近排序位置，以固定 count + 每条命令 `instanceCount=0/1` 保序剔除。所有几何/
-    阴影/透明绘制使用 `vkCmdDrawIndexedIndirectCount`。
+    阴影/透明绘制使用 `vkCmdDrawIndexedIndirectCount`。`excluded_from_fit` 的 ground
+    辅助几何带 `kCullFlagNoShadowCast`，只接收阴影不写入级联阴影贴图，避免巨大地形辅助
+    网格产生异常自阴影。
   - 两阶段 Hi-Z 遮挡剔除：`cull_previous.comp` 先按上一帧可见性生成 phase 1 列表，
     GBuffer 第一遍绘制这些物体（写 depth + GBuffer）；`HiZPass` 用 compute 生成
     R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2 及奇数边沿最大值，
@@ -388,6 +393,18 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   - IBL 环境在 `GpuContext::Init` 中由 `gpu/EnvironmentBaker` 烘焙一次：程序化 studio
     equirect → SH9 辐照度 cubemap（32²）+ GGX 预滤波 cubemap（128², 6 mip）+ DFG LUT
     （128²），全部注册到 bindless。
+  - 独立 Sky pass 在 lighting 之后以 far-plane depth=1.0 fullscreen triangle（独立
+    `sky.vert`）配合 `LEQUAL` 深度测试只覆盖深度为 1 的像素，用逆 view-projection 重建
+    视线并采样 GGX 预滤波 cubemap 的 mip0 作为 studio 背景，强度来自
+    `RenderSettings::sky_intensity`；`sky_enabled` 关闭或 debug 视图时跳过并保留
+    lighting 的 `clear_color` 分支。
+  - Bloom 在 Transparent 之后、Tonemap 之前运行：`RenderTargets` 维护 5 级半分辨率
+    R16G16B16A16F 目标；prefilter 对 HDR 做 13-tap 降采样与软膝阈值过滤（threshold 来自
+    `FrameData.post_params.y`），逐级 13-tap downsample，再用 9-tap tent filter 以
+    additive blend 逐级 upsample 回 mip0；Tonemap 在 ACES 前加上 `bloom * post_params.z`
+    （`RenderSettings::bloom_enabled/bloom_intensity/bloom_threshold`），关闭时跳过
+    Bloom pass 且不出现在 debug 视图。`FrameData.post_params` 为
+    `(sky_intensity, bloom_threshold, bloom_intensity, 0)`。
   - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码）；
     清屏色在 CPU 侧 sRGB→linear 后传入，保证最终显示色一致。
 - **上传**：单层 mip0 优先 `vkw::UploadImageDataHostCopy`（不可用时回退 staging），
@@ -402,7 +419,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `WantCaptureMouse/Keyboard` 传给 `InputRouter::HandleEvent`；`InputRouter` 只映射
   `Action` 和指针状态，`Application`/sample 消费映射结果驱动相机。`DebugUi::Init`
   后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
-  提供 “Hi-Z occlusion cull” 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
+  提供 “Hi-Z occlusion cull”、Sky background / sky intensity、Bloom / threshold /
+  intensity 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
   窗口显示资产/实体/顶点统计与 GPU 可见 draw calls/triangles；Scene 窗口提供
   Add instance、Add point light / Add spot light、实体树和资产 unload 按钮；Inspector
   编辑实体组件（含点光/聚光颜色、强度、范围与锥角）。
@@ -433,12 +451,12 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 - [ ] **Clustered lighting / 局部光源阴影**：点光源与聚光灯直接光照已实现（每帧槽位
   SSBO + `shaders/common/lighting.glsl` 全量循环，`PointLight`/`SpotLight` 经 `RenderSync`
   同步，最多 256 盏）；后续改为 clustered/tiled 分配，并增加点光立方阴影与聚光阴影贴图。
-- [ ] **TAA / Bloom / 独立 Exposure pass**：当前 ACES 曝光在 tonemap 中完成，曝光作为
-  `RenderSettings` 传入。
+- [ ] **TAA / 自动曝光**：TAA（motion vector / reprojection）与独立自动曝光 pass 尚未实现；
+  当前 Bloom 与独立 Sky pass 已接入，曝光仍由 `RenderSettings::exposure` 手动传入并在
+  tonemap 中完成 ACES。
 - [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，
   允许 GBuffer 作为 transient attachment；提供关闭 AO 等邻域效果的开关，并在真机测带宽，
   必要时再评估 forward+。
-- [ ] **独立 Sky pass**：将天空/背景从 lighting 的 `clear_color` 分支拆成独立 pass。
 - [ ] **精确 GTAO**：当前 `AoPass` 为屏幕空间半球采样近似（深度 + GBuffer 法线），后续
   替换为完整 GTAO horizon 搜索，并保持可关闭。
 - [ ] **环境烘焙迁移到 compute**：当前 `gpu/EnvironmentBaker` 用一次全屏渲染烘焙 SH9

@@ -220,6 +220,10 @@ class RenderWorld final {
                      std::uint64_t retire_timeline_value,
                      std::size_t budget_bytes = kDefaultMeshUploadBudget) -> bool;
 
+  // True while any live mesh is still waiting for its budgeted GPU upload.
+  [[nodiscard]]
+  auto HasPendingMeshUploads() const -> bool;
+
   // Reclaims object-slot reuse batches, freed mesh ranges and empty arena
   // buffers whose timeline value completed. `retire_timeline_value` is the
   // latest submitted frame timeline value used for deferred buffer release.

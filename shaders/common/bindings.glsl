@@ -22,6 +22,7 @@ layout(set = 0, binding = 1) uniform FrameData {
     uint64_t light_table;     // device address of this frame slot's local light table
     uint light_count;         // active point/spot lights in light_table
     uint light_pad0;
+    vec4 post_params;         // x: sky intensity, y: bloom threshold, z: bloom intensity, w: unused
 } frame;
 
 layout(set = 0, binding = 2) uniform LightingData {

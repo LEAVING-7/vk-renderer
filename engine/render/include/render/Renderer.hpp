@@ -16,11 +16,13 @@
 #include "render/RenderWorld.hpp"
 #include "render/ShadowCascades.hpp"
 #include "render/passes/AoPass.hpp"
+#include "render/passes/BloomPass.hpp"
 #include "render/passes/CullPass.hpp"
 #include "render/passes/GBufferPass.hpp"
 #include "render/passes/HiZPass.hpp"
 #include "render/passes/LightingPass.hpp"
 #include "render/passes/ShadowPass.hpp"
+#include "render/passes/SkyPass.hpp"
 #include "render/passes/TonemapPass.hpp"
 #include "render/passes/TransparentPass.hpp"
 
@@ -114,6 +116,7 @@ class Renderer final {
   void RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const;
   void RecordOcclusionPhase2Barriers(VkCommandBuffer cmd) const;
   void RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const;
+  void RecordSkyToTransparentBarriers(VkCommandBuffer cmd) const;
   void RecordTransparentToTonemapBarriers(VkCommandBuffer cmd) const;
 
   GpuContext &context_;
@@ -131,8 +134,11 @@ class Renderer final {
   GBufferPass gbuffer_pass_;
   AoPass ao_pass_;
   LightingPass lighting_pass_;
+  SkyPass sky_pass_;
   TransparentPass transparent_pass_;
+  BloomPass bloom_pass_;
   TonemapPass tonemap_pass_;
+  vkw::Sampler post_sampler_;
   FrameResources frame_resources_;
   GpuProfiler profiler_;
   DrawList draw_list_;

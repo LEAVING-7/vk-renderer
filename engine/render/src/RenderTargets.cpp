@@ -51,6 +51,11 @@ void RenderTargets::ResetResources() {
   hdr_image_.Reset();
   ao_view_.Reset();
   ao_image_.Reset();
+  for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
+    bloom_views_[i].Reset();
+    bloom_images_[i].Reset();
+    bloom_extents_[i] = {};
+  }
   created_ = false;
 }
 
@@ -63,10 +68,12 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
   extent_ = extent;
   formats_ = formats;
 
-  auto create_image = [&allocator, extent](VkFormat format, VkImageUsageFlags usage,
-                                           VkImageAspectFlags aspect, const char *name,
-                                           vkw::Image &image, vkw::ImageView &view) -> bool {
-    image = allocator.CreateImage(vkw::MakeImageCreateInfo2D(format, extent, usage));
+  auto create_image = [&allocator](VkExtent2D image_extent, VkFormat format,
+                                   VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                                   const char *name, vkw::Image &image,
+                                   vkw::ImageView &view) -> bool {
+    image = allocator.CreateImage(
+        vkw::MakeImageCreateInfo2D(format, image_extent, usage));
     if (!image) {
       vkr::log::Error("failed to create {} image", name);
       return false;
@@ -80,30 +87,44 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
     return true;
   };
 
-  if (!create_image(kDepthFormat,
+  if (!create_image(extent, kDepthFormat,
                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_IMAGE_ASPECT_DEPTH_BIT, "depth", depth_image_, depth_view_)) {
     ResetResources();
     return false;
   }
   for (std::size_t i = 0; i < formats_.size(); ++i) {
-    if (!create_image(formats_[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    if (!create_image(extent, formats_[i],
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                       VK_IMAGE_ASPECT_COLOR_BIT, "GBuffer", gbuffer_images_[i],
                       gbuffer_views_[i])) {
       ResetResources();
       return false;
     }
   }
-  if (!create_image(kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+  if (!create_image(extent, kHdrFormat,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, "HDR", hdr_image_, hdr_view_)) {
     ResetResources();
     return false;
   }
-  if (!create_image(VK_FORMAT_R8_UNORM,
+  if (!create_image(extent, VK_FORMAT_R8_UNORM,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, "AO", ao_image_, ao_view_)) {
     ResetResources();
     return false;
+  }
+  for (std::uint32_t mip = 0; mip < kBloomMipCount; ++mip) {
+    const VkExtent2D bloom_extent{std::max(1U, extent.width >> (mip + 1U)),
+                                  std::max(1U, extent.height >> (mip + 1U))};
+    bloom_extents_[mip] = bloom_extent;
+    if (!create_image(bloom_extent, kHdrFormat,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                      VK_IMAGE_ASPECT_COLOR_BIT, "bloom", bloom_images_[mip],
+                      bloom_views_[mip])) {
+      ResetResources();
+      return false;
+    }
   }
 
   VkFormatProperties hiz_properties{};
@@ -151,6 +172,9 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
         }
         vkw::CmdInitImageGeneral(device, cmd, hdr_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         vkw::CmdInitImageGeneral(device, cmd, ao_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
+        for (const vkw::Image &image : bloom_images_) {
+          vkw::CmdInitImageGeneral(device, cmd, image.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
+        }
         if (hiz_available_) {
           vkw::CmdInitImageGeneral(device, cmd, hiz_image_.Handle(), VK_IMAGE_ASPECT_COLOR_BIT);
         }

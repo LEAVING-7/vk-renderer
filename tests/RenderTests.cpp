@@ -103,6 +103,7 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   const MeshDesc desc = MakeMeshDesc(vertices, indices, primitives);
   MeshPrimitiveDesc second = primitives[0];
   second.first_index = 3;
+  second.excluded_from_fit = true;
   primitives.push_back(second);
 
   const MeshHandle mesh = world.CreateMesh(MeshDesc{
@@ -132,8 +133,10 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   CHECK(draw_list.Items()[0].first_index == 0U);
   CHECK(draw_list.Items()[0].vertex_offset == 0);
   CHECK(draw_list.Items()[0].index_count == 3U);
+  CHECK(!draw_list.Items()[0].excluded_from_fit);
   CHECK(draw_list.Items()[1].first_index == 3U);
   CHECK(draw_list.Items()[1].vertex_offset == 0);
+  CHECK(draw_list.Items()[1].excluded_from_fit);
   CHECK(draw_list.Items()[0].active);
   CHECK(draw_list.Items()[0].instance_handle == visible);
   CHECK(draw_list.Items()[2].instance_handle == mirrored);

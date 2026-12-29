@@ -73,7 +73,31 @@ auto Renderer::Init(RenderWorld &world, VkExtent2D initial_extent, bool vsync) -
     Shutdown();
     return false;
   }
+  if (!sky_pass_.Init(device_, layouts_)) {
+    Shutdown();
+    return false;
+  }
   if (!transparent_pass_.Init(device_, layouts_)) {
+    Shutdown();
+    return false;
+  }
+  if (!bloom_pass_.Init(device_, layouts_)) {
+    Shutdown();
+    return false;
+  }
+  const VkSamplerCreateInfo post_sampler_info{
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      .magFilter = VK_FILTER_LINEAR,
+      .minFilter = VK_FILTER_LINEAR,
+      .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+      .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .maxLod = 0.0F,
+  };
+  post_sampler_ = allocator_.CreateSampler(post_sampler_info);
+  if (!post_sampler_) {
+    vkr::log::Error("failed to create post-process sampler");
     Shutdown();
     return false;
   }
@@ -151,6 +175,15 @@ void Renderer::RecordInterFrameBarriers(VkCommandBuffer cmd) const {
                        vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
                        vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
                        vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
+  for (std::uint32_t mip = 0; mip < RenderTargets::kBloomMipCount; ++mip) {
+    vkw::CmdImageBarrier(
+        device_, cmd, targets_.BloomImage(mip), VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+        vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
+        vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite
+            | vkw::access::kShaderSampledRead,
+        vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
+  }
   if (targets_.HiZAvailable()) {
     vkw::CmdImageBarrier(device_, cmd, targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -203,6 +236,21 @@ void Renderer::RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const {
   vkw::CmdImageBarrier(
       device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
       VK_IMAGE_LAYOUT_GENERAL, vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead,
+      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
+      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
+}
+
+void Renderer::RecordSkyToTransparentBarriers(VkCommandBuffer cmd) const {
+  vkw::CmdImageBarrier(device_, cmd, targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
+                       vkw::stage::kColorAttachmentOutput,
+                       vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
+  vkw::CmdImageBarrier(
+      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL,
+      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
+      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite,
       vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
       vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
 }
@@ -354,6 +402,13 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.misc[1] = static_cast<float>(frames_presented_);
   frame_data.misc[2] = static_cast<float>(settings.debug_mode);
   frame_data.misc[3] = settings.exposure;
+  const bool sky_active = settings.sky_enabled && settings.debug_mode == 0;
+  const bool bloom_active = settings.bloom_enabled && settings.bloom_intensity > 0.0F
+                            && settings.debug_mode == 0;
+  frame_data.post_params[0] = settings.sky_intensity;
+  frame_data.post_params[1] = settings.bloom_threshold;
+  frame_data.post_params[2] = bloom_active ? settings.bloom_intensity : 0.0F;
+  frame_data.post_params[3] = 0.0F;
   const float *clear = settings.clear_color;
   frame_data.clear_color[0] = SrgbToLinear(clear[0]);
   frame_data.clear_color[1] = SrgbToLinear(clear[1]);
@@ -453,17 +508,25 @@ auto Renderer::Render(FrameInput &input) -> Result {
                         shadow_pass_.ArrayView(), shadow_pass_.Sampler(), targets_.AoView(),
                         frame.slot);
   RecordLightingToTransparentBarriers(cmd);
+  if (sky_active) {
+    sky_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), frame.slot);
+    RecordSkyToTransparentBarriers(cmd);
+  }
   profiler_.Write(cmd, frame.slot, 6, device_);
   transparent_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(),
                            draw_list_, *world_, shadow_pass_.ArrayView(), shadow_pass_.Sampler(),
                            targets_.AoView(), input.outlines, frame.slot, camera_indirect);
   RecordTransparentToTonemapBarriers(cmd);
   profiler_.Write(cmd, frame.slot, 7, device_);
+  if (bloom_active) {
+    bloom_pass_.Record(cmd, device_, targets_, frame_resources_, post_sampler_.Handle(),
+                       frame.slot);
+  }
 
   vkw::CmdTransitionSwapchainToGeneral(device_, cmd, frame_loop_.Swapchain().Image());
-  tonemap_pass_.Record(cmd, device_, extent, targets_.HdrView(),
-                       frame_loop_.Swapchain().ImageView(), frame_resources_, context_.Bindless(),
-                       frame.slot);
+  tonemap_pass_.Record(cmd, device_, extent, targets_.HdrView(), targets_.BloomView(0),
+                       post_sampler_.Handle(), frame_loop_.Swapchain().ImageView(),
+                       frame_resources_, context_.Bindless(), frame.slot);
   // Tonemap -> overlay: the same swapchain image is read/written by the UI.
   vkw::CmdImageBarrier(device_, cmd, frame_loop_.Swapchain().Image(), VK_IMAGE_ASPECT_COLOR_BIT,
                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -476,7 +539,9 @@ auto Renderer::Render(FrameInput &input) -> Result {
   }
 
   std::optional<vkw::Buffer> capture_buffer;
-  const bool want_capture = settings.capture_screenshot;
+  // Delay one-shot captures until the budgeted mesh upload queue has drained
+  // so screenshots show the complete scene rather than a partial upload.
+  const bool want_capture = settings.capture_screenshot && !world_->HasPendingMeshUploads();
   if (want_capture) {
     vkw::CmdImageBarrier(device_, cmd, frame_loop_.Swapchain().Image(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -533,9 +598,12 @@ void Renderer::Shutdown() {
   profiler_.Shutdown();
   frame_resources_.Shutdown();
   visibility_parity_ = 0;
+  bloom_pass_.Shutdown();
   tonemap_pass_.Shutdown();
   transparent_pass_.Shutdown();
+  sky_pass_.Shutdown();
   lighting_pass_.Shutdown();
+  post_sampler_.Reset();
   ao_pass_.Shutdown();
   gbuffer_pass_.Shutdown();
   hiz_pass_.Shutdown();
