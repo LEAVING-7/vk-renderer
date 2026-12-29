@@ -60,14 +60,14 @@ auto Application::MakeUiContext() -> UiContext {
   return context;
 }
 
-auto Application::Init() -> Result {
+auto Application::Init() -> platform::AppResult {
   EngineConfig config{};
   config.window_title = "vk-renderer";
   config.width = 1280;
   config.height = 720;
   config.screenshot = options_.screenshot;
   if (!engine_.Init(config)) {
-    return Result::kFailure;
+    return platform::AppResult::kFailure;
   }
   World &world = engine_.World();
   RenderSettings &settings = engine_.Settings();
@@ -80,14 +80,14 @@ auto Application::Init() -> Result {
   if (!options_.scene_path.empty()) {
     if (!LoadWorldScene(world, engine_.Assets(), options_.scene_path)) {
       vkr::log::Error("failed to load scene '{}'", options_.scene_path);
-      return Result::kFailure;
+      return platform::AppResult::kFailure;
     }
   } else {
     const AssetId initial_asset = engine_.LoadModel(options_.model_path);
     if (engine_.Assets().State(initial_asset) != AssetState::kReady
         || engine_.SpawnPrefab(initial_asset) == entt::null) {
       vkr::log::Error("failed to load model '{}'", options_.model_path);
-      return Result::kFailure;
+      return platform::AppResult::kFailure;
     }
   }
   if (world.Registry().view<DirectionalLight>().empty()) {
@@ -117,7 +117,7 @@ auto Application::Init() -> Result {
   ui_.SetVisible(options_.show_ui);
   if (!ui_.Init(engine_.Window().Handle(), engine_.Context().Device(),
                 engine_.RendererRef().ColorFormat(), engine_.RendererRef().ColorImageCount())) {
-    return Result::kFailure;
+    return platform::AppResult::kFailure;
   }
   if (ui_.Initialized()) {
     const FrameStats stats{};
@@ -136,12 +136,12 @@ auto Application::Init() -> Result {
     ui_.EndFrame();
   }
   initialized_ = true;
-  return Result::kContinue;
+  return platform::AppResult::kContinue;
 }
 
-auto Application::Iterate() -> Result {
+auto Application::Iterate() -> platform::AppResult {
   if (!initialized_) {
-    return Result::kFailure;
+    return platform::AppResult::kFailure;
   }
   const std::uint64_t now_ns = SDL_GetTicksNS();
   const double delta_seconds =
@@ -201,7 +201,7 @@ auto Application::Iterate() -> Result {
   const VkExtent2D extent = engine_.Extent();
   if (extent.width == 0 || extent.height == 0) {
     SDL_Delay(10);
-    return Result::kContinue;
+    return platform::AppResult::kContinue;
   }
   const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
 
@@ -219,32 +219,32 @@ auto Application::Iterate() -> Result {
   RenderOverlay *overlay = ui_.Visible() && ui_.Initialized() ? &overlay_ : nullptr;
   const Renderer::Result result = engine_.Render(view, overlay, outlines_);
   if (result == Renderer::Result::kFailure) {
-    return Result::kFailure;
+    return platform::AppResult::kFailure;
   }
   if (options_.max_frames > 0
       && engine_.RendererRef().FramesPresented()
              >= static_cast<std::uint64_t>(options_.max_frames)) {
-    return Result::kSuccess;
+    return platform::AppResult::kSuccess;
   }
-  return Result::kContinue;
+  return platform::AppResult::kContinue;
 }
 
-auto Application::HandleEvent(const SDL_Event &event) -> Result {
+auto Application::Event(const SDL_Event &event) -> platform::AppResult {
   if (event.type == SDL_EVENT_DROP_FILE && event.drop.data != nullptr) {
     const std::string path(event.drop.data);
     if (!AddModel(path)) {
       vkr::log::Error("keeping the current scene ('{}' failed to load)", path);
     }
-    return Result::kContinue;
+    return platform::AppResult::kContinue;
   }
   if (ui_.Initialized()) {
     ui_.ProcessEvent(event);
   }
   if (input_.HandleEvent(event, ui_.WantCaptureMouse(), ui_.WantCaptureKeyboard())
       == InputResult::kQuit) {
-    return Result::kSuccess;
+    return platform::AppResult::kSuccess;
   }
-  return Result::kContinue;
+  return platform::AppResult::kContinue;
 }
 
 auto Application::AddModel(const std::string &path) -> bool {

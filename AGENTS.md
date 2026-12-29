@@ -29,7 +29,10 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
 
 - `vkr_core`：`Log`、`MathUtil`、`Handle`（带 generation 的句柄表）、`Stats`
   （`FrameStats` / `PassTimings`）。
-- `vkr_platform`：`Window`（SDL 窗口与像素尺寸/DPI）、`FileMapping`。
+- `vkr_platform`：`App`/`CreateApp` 抽象应用接口与 `SdlEntry.cpp`（唯一
+  `SDL_MAIN_USE_CALLBACKS` 入口，负责 `SDL_Init(SDL_INIT_VIDEO)` 和四个 SDL 回调转发；
+  CMake 的 `vkr_add_app` 把该入口 TU 一并编入应用可执行文件）、`Window`（SDL 窗口与
+  像素尺寸/DPI）、`FileMapping`。
 - `vkr_asset`：`AssetId`（稳定 ID，模型路径哈希 + 子资产派生）、`AssetRegistry`
   （同步/工作线程异步加载、状态 Loading/Ready/Failed、纹理解码缓存）、`ModelData`
   （不可变资产，按 mesh 各自持有顶点/索引）、`GltfLoader`、`TextureLoader`、
@@ -83,16 +86,19 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
 - `vkr_editor`：`DebugUi*`（Scene 层级树/Inspector/Animation/Debug/Perf 窗口，
   直接编辑 ECS 组件与设置；资产列表带 unload 按钮）与 `ImGuiOverlay`
   （实现 `render::RenderOverlay`，动态渲染 ImGui draw data）。游戏目标不链接此库。
-- `vkr_viewer` + `vk_renderer`：查看器/编辑器组合根 `Application`（Engine + editor +
-  InputRouter + CameraController），`Options`、`SdlMain.cpp`。
+- `vkr_viewer` + `vk_renderer`：查看器/编辑器组合根 `Application`（实现
+  `platform::App`：Engine + editor + InputRouter + CameraController）和 `Options`；
+  `apps/viewer/Main.cpp` 只提供 `vkr::platform::CreateApp` 工厂。
 - `games/sample`：只链接 engine 模块（不含 editor）的最小示例游戏，演示 EnTT prefab、
-  固定步 gameplay system 和渲染。
-- `examples/vintage_car`、`examples/veach_ajar`、`examples/animated_cube`：调用
-  `vkr_viewer`，通过 `VKR_DEFAULT_MODEL_PATH` 预设场景；显式 `--model` 可覆盖。
+  固定步 gameplay system 和渲染；同样通过 `vkr::platform::CreateApp` 接入平台入口。
+- `assets/animated_cube/`：仓库自带的示例模型（供查看器和测试使用）；`cmake/SceneAssets.cmake`
+  在 configure 时下载固定提交的 vintage-car / veach-ajar 示例资源到 `build/assets/`，
+  统一用 `vk_renderer --model <path>` 打开，不再为不同模型生成独立可执行文件。
 
-`apps/viewer/SdlMain.cpp` 只定义 `SDL_MAIN_USE_CALLBACKS` 入口并把四个 SDL 回调转发给
-`vkr::Application`；`SDL_Init(SDL_INIT_VIDEO)` 由该入口负责，其余模块假设视频子系统
-已初始化。SDL main 脚手架与渲染器/引擎隔离，不提供传统 `main()`。
+`apps/viewer/Main.cpp` 和 `games/sample/main.cpp` 只负责实现 `platform::App` 并定义
+`vkr::platform::CreateApp`；`SDL_MAIN_USE_CALLBACKS`、`SDL_Init(SDL_INIT_VIDEO)` 及四个
+SDL 回调集中在 `engine/platform/src/SdlEntry.cpp`，由 CMake `vkr_add_app()` 加入应用
+可执行文件；查看器通过 `--model`/`--scene` 等命令行参数选择场景，不再为单个模型建独立 target。
 
 ## Submodule
 
@@ -143,9 +149,10 @@ INTERFACE 目标，imgui 为静态目标，在 CMake 中定义。
 cmake --preset win-clang-debug
 cmake --build build/win-clang-debug
 
-# vintage-car 示例（configure 时按锁定提交下载到 build/assets/vintage-car/，
-# .bin 经 media.githubusercontent.com 取 LFS 真实内容并校验 SHA256）
-.\build\win-clang-debug\examples\vintage_car\vintage_car.exe
+# 自带示例模型（configure 仍会下载/校验 vintage-car 与 veach-ajar 到 build/assets/）
+.\build\win-clang-debug\vk_renderer.exe --model assets/animated_cube/cube.gltf
+.\build\win-clang-debug\vk_renderer.exe --model build/assets/vintage-car/vintage_car_extended.gltf --turntable
+.\build\win-clang-debug\vk_renderer.exe --model build/assets/veach-ajar/veach_ajar_core.gltf
 
 # 通用查看器/编辑器加载任意 .gltf/.glb，或加载引擎场景文件
 .\build\win-clang-debug\vk_renderer.exe --model <scene.gltf>
@@ -208,14 +215,16 @@ cmake --build --preset win-mingw-release
 ## 目录结构
 
 ```
-CMakeLists.txt        顶层构建：模块静态库依赖图 + viewer/editor/sample/examples 目标
+CMakeLists.txt        顶层构建：模块静态库依赖图 + viewer/sample 目标
 CMakePresets.json     win-clang-{debug,release} / win-mingw-{debug,release}
 cmake/
   ThirdParty.cmake    子模块与第三方目标（vkwrap/SDL/ImGui/EnTT/zlib/spng/KTX 等）
-  SceneAssets.cmake   固定提交的场景资源下载与 SHA256 校验
+  SceneAssets.cmake   固定提交的示例场景下载与 SHA256 校验（供 viewer --model 使用）
+  VkrHelpers.cmake    DLL 复制、vkr_add_app（共享 SDL 入口）与 vkr_embed_spirv
 engine/
-  core/       include/core/{Log,MathUtil,Handle,Stats}.hpp, src/Log.cpp
-  platform/   include/platform/{Window,FileMapping}.hpp
+  CMakeLists.txt  按依赖顺序 add_subdirectory 各引擎模块；各模块目录自带 CMakeLists.txt
+  core/       include/core/{Log,MathUtil,Handle,Stats,Grow}.hpp, src/Log.cpp
+  platform/   include/platform/{App,Window,FileMapping}.hpp, src/SdlEntry.cpp 等
   gpu/        GpuContext/FrameLoop/DeletionQueue/BindlessResources/SlotPool/GpuProfiler/
               EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
   asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
@@ -228,9 +237,9 @@ engine/
   input/      Input (InputState/InputRouter/Action)
   runtime/    Engine/CameraController
 editor/       include/editor/{DebugUi,ImGuiOverlay}.hpp, src/DebugUi*.cpp + ImGuiOverlay.cpp
-apps/viewer/  Application.*（组合根）、Options.*、SdlMain.cpp
+apps/viewer/  Application.*（组合根）、Options.*、Main.cpp（CreateApp 工厂）
 games/sample/ 最小示例游戏（不链接 editor）
-examples/     vintage_car / veach_ajar / animated_cube 示例 exe
+assets/       animated_cube 示例模型（cube.gltf / cube.bin）
 shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、
               shadow.glsl、cubemap.glsl、cull_common.glsl

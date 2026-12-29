@@ -87,7 +87,7 @@ jobs:
             exit 0
           }
           $env:VK_LAYER_VALIDATE_SYNC = '1'
-          & build/win-clang-debug/vk_renderer.exe --model examples/animated_cube/cube.gltf --frames 3 --no-ui --capture
+          & build/win-clang-debug/vk_renderer.exe --model assets/animated_cube/cube.gltf --frames 3 --no-ui --capture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/win-clang-debug/games/sample/sample_game.exe --frames 3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

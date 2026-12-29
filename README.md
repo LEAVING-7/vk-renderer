@@ -7,17 +7,20 @@ Dear ImGui 提供调试 UI。渲染管线包含紧凑 GBuffer Deferred、屏幕�
 透明前向混合、ACES + sRGB tonemap，以及 compute 视锥剔除 + Hi-Z 遮挡剔除驱动的
 `vkCmdDrawIndexedIndirectCount` 多绘制路径。
 
-`vkr_renderer` 是通用查看器；`examples/vintage_car`、`examples/veach_ajar`、
-`examples/animated_cube` 复用同一渲染器库，并在 configure 时下载/校验所需的
-gltf-research-scenes 资源（缓存到 `build/assets/`）。
+`vkr_renderer` 是唯一的通用查看器/编辑器可执行文件，通过命令行参数选择模型或场景；
+configure 时下载/校验的 gltf-research-scenes 示例资源缓存到 `build/assets/`，也可直接
+加载仓库自带的 `assets/animated_cube/`。
 
 ```powershell
 git submodule update --init --recursive
 cmake --preset win-clang-debug
 cmake --build build/win-clang-debug
-# vintage-car 示例（渲染器调试 UI；LMB 旋转 / RMB 平移 / 滚轮缩放）
-.\build\win-clang-debug\examples\vintage_car\vintage_car.exe
-# 通用查看器：--model 加载任意 .gltf/.glb，--no-ui 隐藏调试界面
+# 加载自带示例模型（渲染器调试 UI；LMB 旋转 / RMB 平移 / 滚轮缩放）
+.\build\win-clang-debug\vk_renderer.exe --model assets\animated_cube\cube.gltf
+# 或加载下载的示例资源
+.\build\win-clang-debug\vk_renderer.exe --model build\assets\vintage-car\vintage_car_extended.gltf --turntable
+.\build\win-clang-debug\vk_renderer.exe --model build\assets\veach-ajar\veach_ajar_core.gltf
+# 通用查看器：--model 加载任意 .gltf/.glb，--scene 加载 .vkrscene，--no-ui 隐藏调试界面
 .\build\win-clang-debug\vk_renderer.exe --model <scene.gltf>
 ```
 

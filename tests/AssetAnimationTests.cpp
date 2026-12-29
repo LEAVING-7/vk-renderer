@@ -12,7 +12,7 @@ namespace vkr::test {
 namespace {
 
 auto CubePath() -> std::string {
-  return std::string(VKR_TEST_SOURCE_DIR) + "/examples/animated_cube/cube.gltf";
+  return std::string(VKR_TEST_SOURCE_DIR) + "/assets/animated_cube/cube.gltf";
 }
 
 auto MakeTempDir(const char *name) -> std::filesystem::path {

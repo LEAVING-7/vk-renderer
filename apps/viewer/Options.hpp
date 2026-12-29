@@ -2,7 +2,6 @@
 
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "gpu/Screenshot.hpp"
@@ -10,8 +9,8 @@
 namespace vkr {
 
 // Startup options resolved outside the renderer (normally from the command
-// line in SdlMain.cpp). Plain data: embedding code can construct it without
-// going through argv.
+// line in the viewer entry). Plain data: embedding code can construct it
+// without going through argv.
 struct Options {
   std::string model_path;
   std::string scene_path;
@@ -29,12 +28,9 @@ struct Options {
   bool capture_screenshot = false;
 };
 
-// Parses argv into startup options. `default_model_path` is used when
-// `--model` is absent (examples preset it through VKR_DEFAULT_MODEL_PATH).
-// Logs diagnostics/usage on malformed input or missing model and returns
-// nullopt; Renderer never parses argv itself.
+// Parses argv into startup options. Logs diagnostics/usage on malformed input
+// or missing model and returns nullopt; Renderer never parses argv itself.
 [[nodiscard]]
-auto ParseOptions(int argc, char **argv, std::string_view default_model_path = {})
-    -> std::optional<Options>;
+auto ParseOptions(int argc, char **argv) -> std::optional<Options>;
 
 }  // namespace vkr

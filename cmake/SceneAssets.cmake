@@ -1,6 +1,7 @@
-# Pinned scene downloads from gltf-research-scenes, included by the
-# top-level CMakeLists.txt. Assets land in build/assets/<scene_dir>/ and are
-# referenced by the example executables.
+# Pinned sample scene downloads from gltf-research-scenes, included by the
+# top-level CMakeLists.txt. Assets land in build/assets/<scene_dir>/ and can
+# be opened in the single viewer via
+#   vk_renderer.exe --model build/assets/<scene_dir>/<file>.gltf
 
 set(VKR_SCENE_COMMIT fef8fc621b92067ca9b6daf8e469d94ae4c6d75a)
 

@@ -22,14 +22,18 @@ auto ParseNumber(std::string_view text, T &out) -> bool {
 
 void PrintUsage() {
   std::fprintf(stderr,
-               "usage: vk_renderer --model <scene.gltf|scene.glb> [options]\n"
+               "usage: vk_renderer (--model <scene.gltf|scene.glb> | --scene <file>) [options]\n"
                "  --model <path>                  glTF/GLB scene to load\n"
+               "  --scene <path>                  load a .vkrscene scene file\n"
+               "  --save-scene <path>             write the initialized world as a .vkrscene\n"
+               "  --add-model <path>              spawn an additional model (repeatable)\n"
                "  --frames <N>                    render N frames then exit (0 = until closed)\n"
                "  --no-ui                         hide the debug UI\n"
                "  --fps                           start in FPS camera mode\n"
                "  --debug-view <0-5>              initial debug shading mode\n"
                "  --turntable                     start with orbit auto-rotation\n"
                "  --no-shadows                    disable directional shadows\n"
+               "  --occlusion                     enable two-phase Hi-Z occlusion culling\n"
                "  --anim-time <sec>               initial animation time\n"
                "  --capture                       capture one UI screenshot on the first frame\n"
                "  --screenshot <frames>           Vulkan screenshot layer frame list\n"
@@ -39,8 +43,7 @@ void PrintUsage() {
 
 }  // namespace
 
-auto ParseOptions(int argc, char **argv, std::string_view default_model_path)
-    -> std::optional<Options> {
+auto ParseOptions(int argc, char **argv) -> std::optional<Options> {
   Options options;
   const auto fail = [](std::string_view message) -> std::optional<Options> {
     vkr::log::Error("{}", message);
@@ -140,9 +143,6 @@ auto ParseOptions(int argc, char **argv, std::string_view default_model_path)
     }
   }
 
-  if (options.model_path.empty() && options.scene_path.empty()) {
-    options.model_path = default_model_path;
-  }
   if (options.model_path.empty() && options.scene_path.empty()) {
     return fail("missing required option --model <scene.gltf|scene.glb> or --scene <file>");
   }

@@ -7,7 +7,7 @@ add_executable(vkr_tests
     SerializationTests.cpp)
 target_link_libraries(vkr_tests PRIVATE
     vkr_core vkr_asset vkr_render vkr_world vkr_animation glm)
-target_compile_definitions(vkr_tests PRIVATE VKR_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(vkr_tests PRIVATE VKR_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 vkwrap_apply_options(vkr_tests)
 
 add_test(NAME vkr_tests COMMAND vkr_tests)
