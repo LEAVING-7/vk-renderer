@@ -51,6 +51,10 @@ class AnimationSystem final {
  private:
   AnimationState state_;
   AssetId active_asset_{};
+  AssetId sampled_asset_{};
+  std::int32_t sampled_current_ = -2;
+  float sampled_time_ = 0.0F;
+  bool force_sample_ = false;
 };
 
 }  // namespace vkr

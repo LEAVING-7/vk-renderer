@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.31)
 project(vk-renderer VERSION 0.4.0 LANGUAGES C CXX)
+include(CTest)
 
 # Toolchain policy mirrors vkwrap: clang++ (MSVC ABI target) or MinGW g++,
 # C++23.
@@ -11,6 +12,23 @@ endif()
 # scene downloads live in their own modules.
 include(cmake/ThirdParty.cmake)
 include(cmake/SceneAssets.cmake)
+
+# Copies the KTX/zstd runtime DLLs next to an executable so it starts from its
+# own directory without extra PATH setup.
+function(vkr_copy_runtime_dlls target)
+    if(TARGET KTX::ktx)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:KTX::ktx>" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+    if(TARGET zstd::libzstd_shared)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:zstd::libzstd_shared>" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()
 
 # --- core ---------------------------------------------------------------------
 add_library(vkr_core STATIC engine/core/src/Log.cpp)
@@ -156,6 +174,10 @@ target_link_libraries(vkr_viewer PUBLIC vkr_editor vkr_runtime vkr_input vkr_cor
 vkwrap_apply_options(vkr_viewer)
 
 # --- Executables ---------------------------------------------------------------
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+
 add_executable(vk_renderer apps/viewer/SdlMain.cpp)
 target_link_libraries(vk_renderer PRIVATE vkr_viewer)
 vkwrap_apply_options(vk_renderer)
@@ -163,9 +185,4 @@ add_subdirectory(examples/vintage_car)
 add_subdirectory(examples/veach_ajar)
 add_subdirectory(examples/animated_cube)
 add_subdirectory(games/sample)
-if(TARGET KTX::ktx)
-    add_custom_command(TARGET vk_renderer POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:KTX::ktx>" "$<TARGET_FILE_DIR:vk_renderer>"
-        VERBATIM)
-endif()
+vkr_copy_runtime_dlls(vk_renderer)

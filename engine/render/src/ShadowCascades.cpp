@@ -140,7 +140,12 @@ auto FitShadowCascades(const glm::mat4 &view, const glm::mat4 &proj, const glm::
     const float far_plane_shadow = std::max(-min_z, near_plane_shadow + 0.01F);
     glm::mat4 light_proj =
         glm::orthoRH_ZO(min_x, max_x, min_y, max_y, near_plane_shadow, far_plane_shadow);
-    light_proj[1][1] *= -1.0F;  // Vulkan Y flip
+    // Vulkan Y flip: negate the whole clip-space Y row. Negating only the
+    // scale would leave the off-center translation term unflipped and push
+    // cascade corners outside NDC [-1, 1].
+    for (int column = 0; column < 4; ++column) {
+      light_proj[column][1] *= -1.0F;
+    }
     out.light_view_proj[cascade] = light_proj * light_view;
     out.frusta[cascade] = Frustum::FromViewProj(out.light_view_proj[cascade]);
     out.texel_world[cascade] = (2.0F * snapped_half) / map_size;

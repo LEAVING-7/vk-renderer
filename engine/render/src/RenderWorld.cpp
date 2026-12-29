@@ -8,6 +8,7 @@
 #include <span>
 #include <utility>
 
+#include "core/Grow.hpp"
 #include "core/Log.hpp"
 #include "gpu/GpuContext.hpp"
 #include "vkw/Commands.hpp"
@@ -555,7 +556,7 @@ auto RenderWorld::EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator
   if (capacity <= object_capacity_) {
     return true;
   }
-  const std::uint32_t new_capacity = std::max(capacity, 64U);
+  const std::uint32_t new_capacity = GrowCapacity(capacity);
   ObjectBuffers fresh;
   const auto storage_flags =
       VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;

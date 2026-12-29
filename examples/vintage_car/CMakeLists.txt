@@ -9,9 +9,4 @@ target_compile_definitions(vintage_car PRIVATE
     "VKR_DEFAULT_MODEL_PATH=\"${VKR_VINTAGE_CAR_DIR}/vintage_car_extended.gltf\"")
 target_link_libraries(vintage_car PRIVATE vkr_viewer)
 vkwrap_apply_options(vintage_car)
-if(TARGET KTX::ktx)
-    add_custom_command(TARGET vintage_car POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:KTX::ktx>" "$<TARGET_FILE_DIR:vintage_car>"
-        VERBATIM)
-endif()
+vkr_copy_runtime_dlls(vintage_car)

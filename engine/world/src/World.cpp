@@ -128,6 +128,14 @@ void World::SetParent(entt::entity child, entt::entity parent) {
   if (!registry_.valid(child) || !registry_.valid(parent) || child == parent) {
     return;
   }
+  // Reject cycles: walking up from `parent` must never reach `child`.
+  for (entt::entity ancestor = parent; registry_.valid(ancestor);) {
+    if (ancestor == child) {
+      return;
+    }
+    const Parent *parent_component = registry_.try_get<Parent>(ancestor);
+    ancestor = parent_component != nullptr ? parent_component->value : entt::entity{entt::null};
+  }
   if (const Parent *old_parent = registry_.try_get<Parent>(child);
       old_parent != nullptr && registry_.valid(old_parent->value)) {
     if (Children *siblings = registry_.try_get<Children>(old_parent->value); siblings != nullptr) {

@@ -1,0 +1,203 @@
+#include "TestHarness.hpp"
+
+#include <array>
+#include <cmath>
+#include <vector>
+
+#include "render/DrawList.hpp"
+#include "render/RenderWorld.hpp"
+#include "render/RenderTypes.hpp"
+#include "render/ShadowCascades.hpp"
+
+namespace vkr::test {
+namespace {
+
+auto MakeMeshDesc(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &indices,
+                  std::vector<MeshPrimitiveDesc> &primitives) -> MeshDesc {
+  vertices.assign(6, Vertex{});
+  indices = {0, 1, 2, 3, 4, 5};
+  primitives.clear();
+  MeshPrimitiveDesc first;
+  first.first_index = 0;
+  first.index_count = 3;
+  first.bounds_min[0] = -1.0F;
+  first.bounds_min[1] = -1.0F;
+  first.bounds_min[2] = -1.0F;
+  first.bounds_max[0] = 1.0F;
+  first.bounds_max[1] = 1.0F;
+  first.bounds_max[2] = 1.0F;
+  first.has_bounds = true;
+  primitives.push_back(first);
+  return MeshDesc{
+      .vertices = std::span<const Vertex>(vertices),
+      .indices = std::span<const std::uint32_t>(indices),
+      .primitives = std::span<const MeshPrimitiveDesc>(primitives),
+  };
+}
+
+}  // namespace
+
+VKR_TEST(ShadowCascadesFitAndCoverSlices) {
+  const glm::vec3 eye(0.0F, 2.0F, 8.0F);
+  const glm::mat4 view = glm::lookAtRH(eye, glm::vec3(0.0F), glm::vec3(0.0F, 1.0F, 0.0F));
+  const glm::mat4 proj = MatPerspective(glm::radians(60.0F), 16.0F / 9.0F, 0.1F, 100.0F);
+  const glm::vec3 light_dir = glm::normalize(glm::vec3(0.3F, 1.0F, 0.4F));
+  const ShadowCascades cascades =
+      FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, true, glm::vec3(-2.0F, -1.0F, -2.0F),
+                        glm::vec3(2.0F, 1.5F, 2.0F));
+
+  VKR_CHECK(cascades.far_distance > 0.1F);
+  VKR_CHECK(cascades.far_distance <= 100.0F);
+  VKR_CHECK_NEAR(cascades.splits[2], cascades.far_distance, 1e-5F);
+  VKR_CHECK(cascades.splits[0] > 0.1F);
+  VKR_CHECK(cascades.splits[0] < cascades.splits[1]);
+  VKR_CHECK(cascades.splits[1] < cascades.splits[2]);
+
+  const glm::mat4 inv_view_proj = glm::inverse(proj * view);
+  const std::array<glm::vec2, 4> ndc = {glm::vec2(-1.0F, -1.0F), glm::vec2(1.0F, -1.0F),
+                                        glm::vec2(1.0F, 1.0F), glm::vec2(-1.0F, 1.0F)};
+  for (std::size_t cascade = 0; cascade < 3; ++cascade) {
+    VKR_CHECK(cascades.texel_world[cascade] > 0.0F);
+    for (int column = 0; column < 4; ++column) {
+      for (int row = 0; row < 4; ++row) {
+        VKR_CHECK(std::isfinite(cascades.light_view_proj[cascade][column][row]));
+      }
+    }
+    for (const glm::vec4 &plane : cascades.frusta[cascade].planes) {
+      VKR_CHECK_NEAR(glm::length(glm::vec3(plane)), 1.0F, 1e-4F);
+    }
+    const float split_near = cascade == 0 ? 0.1F : cascades.splits[cascade - 1];
+    const float split_far = cascades.splits[cascade];
+    for (const glm::vec2 &corner_ndc : ndc) {
+      const glm::vec4 far_h = inv_view_proj * glm::vec4(corner_ndc.x, corner_ndc.y, 1.0F, 1.0F);
+      const glm::vec3 far_world = glm::vec3(far_h / far_h.w);
+      const glm::vec4 far_view = view * glm::vec4(far_world, 1.0F);
+      const float ray_depth = std::max(-far_view.z, 1e-4F);
+      const glm::vec3 ray = (far_world - eye) / ray_depth;
+      for (const float distance : {split_near, split_far}) {
+        const glm::vec3 world = eye + ray * distance;
+        const glm::vec4 clip = cascades.light_view_proj[cascade] * glm::vec4(world, 1.0F);
+        VKR_CHECK(clip.x >= -1.01F && clip.x <= 1.01F);
+        VKR_CHECK(clip.y >= -1.01F && clip.y <= 1.01F);
+        VKR_CHECK(clip.z >= -0.01F && clip.z <= 1.01F);
+      }
+    }
+  }
+
+  const ShadowCascades unbounded =
+      FitShadowCascades(view, proj, eye, light_dir, 0.1F, 100.0F, false, glm::vec3(0.0F),
+                        glm::vec3(0.0F));
+  VKR_CHECK_NEAR(unbounded.far_distance, 100.0F, 1e-4F);
+  VKR_CHECK(unbounded.splits[0] < unbounded.splits[1]);
+  VKR_CHECK(unbounded.splits[1] < unbounded.splits[2]);
+}
+
+VKR_TEST(DrawListBuildsClassifiesAndUpdatesItems) {
+  RenderWorld world;
+  std::vector<Vertex> vertices;
+  std::vector<std::uint32_t> indices;
+  std::vector<MeshPrimitiveDesc> primitives;
+  const MeshDesc desc = MakeMeshDesc(vertices, indices, primitives);
+  MeshPrimitiveDesc second = primitives[0];
+  second.first_index = 3;
+  primitives.push_back(second);
+
+  const MeshHandle mesh = world.CreateMesh(MeshDesc{
+      .vertices = desc.vertices,
+      .indices = desc.indices,
+      .primitives = std::span<const MeshPrimitiveDesc>(primitives),
+  });
+  VKR_REQUIRE(mesh);
+
+  const InstanceHandle visible = world.AddInstance(InstanceDesc{.mesh = mesh});
+  InstanceDesc mirrored_desc;
+  mirrored_desc.mesh = mesh;
+  mirrored_desc.transform = glm::scale(glm::mat4(1.0F), glm::vec3(-1.0F, 1.0F, 1.0F));
+  const InstanceHandle mirrored = world.AddInstance(mirrored_desc);
+  VKR_REQUIRE(visible);
+  VKR_REQUIRE(mirrored);
+  VKR_REQUIRE(world.ObjectHighWater() == 4U);
+
+  const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F),
+                                       glm::vec3(0.0F, 1.0F, 0.0F));
+  RenderSettings settings;
+  DrawList draw_list;
+  draw_list.Build(world, view, settings, true);
+  VKR_REQUIRE(draw_list.ItemCount() == 4U);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 2U);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 2U);
+  VKR_CHECK(draw_list.Items()[0].first_index == 0U);
+  VKR_CHECK(draw_list.Items()[0].index_count == 3U);
+  VKR_CHECK(draw_list.Items()[1].first_index == 3U);
+  VKR_CHECK(draw_list.Items()[0].active);
+  VKR_CHECK(draw_list.Items()[0].instance_handle == visible);
+  VKR_CHECK(draw_list.Items()[2].instance_handle == mirrored);
+  VKR_CHECK(draw_list.Items()[2].category == DrawCategory::kMirrored);
+
+  // Wireframe overrides opaque/mirrored batches when available.
+  settings.wireframe = true;
+  draw_list.Build(world, view, settings, true);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 0U);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 0U);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 4U);
+
+  // Hidden instances stay in the list (object IDs remain stable) but are inactive.
+  world.SetVisible(visible, false);
+  draw_list.Build(world, view, settings, true);
+  VKR_CHECK(draw_list.ItemCount() == 4U);
+  VKR_CHECK(!draw_list.Items()[0].active);
+  VKR_CHECK(!draw_list.Items()[1].active);
+  VKR_CHECK(draw_list.Items()[2].active);
+  VKR_CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 2U);
+}
+
+VKR_TEST(RenderWorldObjectSlotsReuseAfterTimeline) {
+  RenderWorld world;
+  std::vector<Vertex> vertices;
+  std::vector<std::uint32_t> indices;
+  std::vector<MeshPrimitiveDesc> primitives;
+  const MeshDesc desc = MakeMeshDesc(vertices, indices, primitives);
+  const MeshHandle mesh = world.CreateMesh(desc);
+  VKR_REQUIRE(mesh);
+
+  const InstanceHandle first = world.AddInstance(InstanceDesc{.mesh = mesh});
+  VKR_REQUIRE(first);
+  VKR_REQUIRE(world.ObjectHighWater() == 1U);
+
+  // Retiring at timeline 10 keeps slot 0 out of circulation until garbage
+  // collection sees a completed timeline >= 10.
+  world.Remove(first, 10);
+  VKR_CHECK(!world.Instances().Contains(first));
+  VKR_CHECK(world.Instances().Get(first) == nullptr);
+
+  const InstanceHandle second = world.AddInstance(InstanceDesc{.mesh = mesh});
+  VKR_REQUIRE(second);
+  VKR_REQUIRE(world.ObjectHighWater() == 2U);
+
+  const glm::mat4 view(1.0F);
+  RenderSettings settings;
+  DrawList draw_list;
+  draw_list.Build(world, view, settings, false);
+  VKR_REQUIRE(draw_list.ItemCount() == 2U);
+  VKR_CHECK(!draw_list.Items()[0].active);
+  VKR_CHECK(draw_list.Items()[1].active);
+  VKR_CHECK(draw_list.Items()[1].instance_handle == second);
+
+  world.CollectGarbage(9);
+  const InstanceHandle third = world.AddInstance(InstanceDesc{.mesh = mesh});
+  VKR_REQUIRE(third);
+  VKR_CHECK(world.ObjectHighWater() == 3U);
+
+  world.CollectGarbage(10);
+  const InstanceHandle fourth = world.AddInstance(InstanceDesc{.mesh = mesh});
+  VKR_REQUIRE(fourth);
+  VKR_CHECK(world.ObjectHighWater() == 3U);
+  draw_list.Build(world, view, settings, false);
+  VKR_REQUIRE(draw_list.ItemCount() == 3U);
+  VKR_CHECK(draw_list.Items()[0].active);
+  VKR_CHECK(draw_list.Items()[0].instance_handle == fourth);
+  VKR_CHECK(draw_list.Items()[1].active);
+  VKR_CHECK(draw_list.Items()[2].active);
+}
+
+}  // namespace vkr::test

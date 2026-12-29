@@ -63,13 +63,15 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
   - `World`：实体创建/销毁、glTF prefab 实例化（根实体 + 节点实体树 + 动画节点映射）、
     pose 重置、可见性继承、世界包围盒；`entt::entity` 只在运行时使用，存档用 `StableId`。
   - `TransformSystem`：只处理带 `DirtyTransform` 的子树，按深度排序父先子后更新。
+    `World::SetParent` 会沿祖先链检查并拒绝成环。
   - `RenderSync`：world → render 的唯一通道；按资产懒创建纹理/材质/mesh，为
     `MeshRenderer` 实体创建/更新/销毁 `RenderWorld` 实例和 `RenderProxy`，同步方向光，
     采集选中子树 outline 句柄，模型资产卸载后经时间线延迟释放 GPU 资源。
   - `Serialization`：版本化文本场景格式 `.vkrscene`（prefab 路径 + root TRS +
     方向光；未知字段忽略、缺失字段默认）。
 - `vkr_animation`：`AnimationSystem` 驱动 `PrefabRoot` 的节点实体（glTF 动画通道按节点
-  索引映射到实体），采样写入 `LocalTransform` 并标脏。
+  索引映射到实体），采样写入 `LocalTransform` 并标脏；暂停且时间/片段未变化时不再采样，
+  保留手动编辑。
 - `vkr_input`：`InputState` / `InputRouter`，把 SDL 事件映射为 gameplay `Action`
   （WASD/QE/Shift/C/F1）与指针状态；不依赖编辑器；`ConsumeForStep` 保证按下/释放
   边沿只被固定步消费一次。
@@ -158,6 +160,9 @@ cmake --build build/win-clang-debug
 # 最小示例游戏（不链接 editor）
 .\build\win-clang-debug\games\sample\sample_game.exe --frames 60
 
+# 单元测试（World/Transform/序列化/DrawList/ShadowCascades/slot 复用，纯 CPU）
+ctest --test-dir build/win-clang-debug --output-on-failure
+
 # 使用 Vulkan SDK 的 VK_LAYER_LUNARG_screenshot 抓帧（输出 <dir>/<frame>.ppm）
 .\build\win-clang-debug\vk_renderer.exe --model <scene.gltf> --frames 3 `
   --screenshot 0 --screenshot-dir shots
@@ -233,6 +238,7 @@ shaders/
               shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与
               bake_irradiance/prefilter/dfg + fullscreen.vert
 third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模块
+tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
 ```
 
 ## 实现要点
@@ -277,7 +283,8 @@ third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模�
   旧对象/间接缓冲、旧 `RenderWorld` 网格 arena buffer、卸载的纹理 bindless 槽位与材质
   表项通过 `GpuContext::Deletion()` 按 timeline 延迟销毁；`RenderWorld` 实例移除时
   object slot 先进入待回收队列，等提交 timeline 完成后才复用并清零可见性 buffer。
-  只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
+  对象 buffer 与 FrameResources 间接绘制 buffer 容量按 2 的幂倍增
+  （`core/Grow.hpp::GrowCapacity`，最小 64）。只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
   （depth/GBuffer/HDR/shadow/AO/Hi-Z）；各 pass 之间的 barrier 统一在 `Renderer::Record`
   系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
@@ -333,7 +340,8 @@ third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模�
   - 透明物体按视空间深度从远到近绘制；高亮在 HDR 上混合并按 GBuffer 深度测试（不写
     深度），由 `FrameInput::outlines` 的 `InstanceHandle` 列表驱动。
   - 阴影为 3 层级联方向光（`ShadowCascades` 按相机视锥/拟合包围盒分割并做 texel snapping，
-    3 层 2048² D32 数组纹理，3×3 PCF）；方向光来自 `RenderWorld::PrimaryLight()`
+    3 层 2048² D32 数组纹理，3×3 PCF）；正交投影的 Vulkan Y 翻转作用于整行 clip Y；
+    方向光来自 `RenderWorld::PrimaryLight()`
     （由 `DirectionalLight` 组件经 `RenderSync` 同步），曝光/环境强度来自
     `RenderSettings`。
   - AO 为屏幕空间半球采样（深度 + GBuffer 法线，R8_UNORM 目标；近似 GTAO 的可关闭
@@ -401,6 +409,12 @@ third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模�
 
 ## 验证与约定补充
 
+- **自动化测试与 CI**：`tests/` 下 `vkr_tests` 通过 CTest 运行（World/TransformSystem/
+  序列化往返/DrawList/ShadowCascades/slot 复用/资产路径与动画暂停行为）；可用
+  `ctest --test-dir build/<preset> --output-on-failure` 或 `build/.../tests/vkr_tests.exe`
+  直接运行。`.github/workflows/ci.yml` 在 Windows runner 上构建 Debug/Release 并跑测试，
+  检测到 Vulkan 设备时再以 `VK_LAYER_VALIDATE_SYNC=1` 跑 `--frames --capture` 与
+  `sample_game` 冒烟。
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
   synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、
   多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize 路径都应在

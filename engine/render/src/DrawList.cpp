@@ -52,9 +52,6 @@ auto DrawList::Build(const RenderWorld &render_world, const glm::mat4 &view_matr
                      const RenderSettings &settings, bool wireframe_available) -> void {
   items_.clear();
   category_counts_.fill(0);
-  if (!render_world.Ready()) {
-    return;
-  }
   const std::uint32_t high_water = render_world.ObjectHighWater();
   items_.assign(high_water, DrawItem{});
   const auto &instance_slots = render_world.Instances().Slots();

@@ -62,8 +62,13 @@ auto AssetRegistry::CanonicalPath(const std::string &path) -> std::string {
     absolute = std::filesystem::path(path);
   }
   std::string text = absolute.lexically_normal().generic_string();
+#if defined(_WIN32)
+  // Windows file systems are case-insensitive, so normalize case there only.
+  // Case-sensitive platforms keep the path verbatim to avoid colliding
+  // distinct files that differ only by case.
   std::transform(text.begin(), text.end(), text.begin(),
                  [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+#endif
   return text;
 }
 

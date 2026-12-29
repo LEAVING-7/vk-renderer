@@ -9,9 +9,4 @@ target_compile_definitions(veach_ajar PRIVATE
     "VKR_DEFAULT_MODEL_PATH=\"${VKR_VEACH_AJAR_DIR}/veach_ajar_core.gltf\"")
 target_link_libraries(veach_ajar PRIVATE vkr_viewer)
 vkwrap_apply_options(veach_ajar)
-if(TARGET KTX::ktx)
-    add_custom_command(TARGET veach_ajar POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:KTX::ktx>" "$<TARGET_FILE_DIR:veach_ajar>"
-        VERBATIM)
-endif()
+vkr_copy_runtime_dlls(veach_ajar)

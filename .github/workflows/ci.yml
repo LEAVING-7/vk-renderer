@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve toolchain paths
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_ROOT
+          if (-not $vcpkgRoot) { $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT }
+          if (-not $vcpkgRoot) { $vcpkgRoot = 'C:\vcpkg' }
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $vulkan = $env:VULKAN_SDK
+          if (-not $vulkan) {
+            $found = Get-ChildItem 'C:\VulkanSDK' -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending | Select-Object -First 1
+            if ($found) { $vulkan = $found.FullName }
+          }
+          if (-not $vulkan) { throw 'Vulkan SDK not found on runner' }
+          "VULKAN_SDK=$vulkan" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache vcpkg KTX install
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-ktx-4.4.2-x64-windows
+
+      - name: Install KTX-Software
+        shell: pwsh
+        run: |
+          $config = "$env:VCPKG_ROOT\installed\x64-windows\share\ktx\KtxConfig.cmake"
+          if (-not (Test-Path $config)) {
+            & "$env:VCPKG_ROOT\vcpkg.exe" install ktx:x64-windows --triplet x64-windows --clean-after-build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure, build and test Debug
+        shell: pwsh
+        run: |
+          $prefix = "$env:VCPKG_ROOT\installed\x64-windows"
+          cmake --preset win-clang-debug "-DCMAKE_PREFIX_PATH=$prefix" "-DKTX_DIR=$prefix\share\ktx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset win-clang-debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/win-clang-debug --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure, build and test Release
+        shell: pwsh
+        run: |
+          $prefix = "$env:VCPKG_ROOT\installed\x64-windows"
+          cmake --preset win-clang-release "-DCMAKE_PREFIX_PATH=$prefix" "-DKTX_DIR=$prefix\share\ktx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset win-clang-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/win-clang-release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: GPU smoke test (skipped without a Vulkan device)
+        shell: pwsh
+        run: |
+          $vulkaninfo = Get-Command vulkaninfo -ErrorAction SilentlyContinue
+          if (-not $vulkaninfo) {
+            $candidate = Join-Path $env:VULKAN_SDK 'Bin\vulkaninfo.exe'
+            if (Test-Path $candidate) { $vulkaninfo = Get-Item $candidate }
+          }
+          $hasGpu = $false
+          if ($vulkaninfo) {
+            $output = & $vulkaninfo.FullName --summary 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -and $output -match 'GPU\d+') { $hasGpu = $true }
+          }
+          if (-not $hasGpu) {
+            Write-Host 'No Vulkan device on this runner; skipping GPU smoke test.'
+            exit 0
+          }
+          $env:VK_LAYER_VALIDATE_SYNC = '1'
+          & build/win-clang-debug/vk_renderer.exe --model examples/animated_cube/cube.gltf --frames 3 --no-ui --capture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/win-clang-debug/games/sample/sample_game.exe --frames 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

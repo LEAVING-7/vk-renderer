@@ -75,6 +75,7 @@ foreach(dep cgltf glm libspng imgui zlib)
     endif()
 endforeach()
 
+set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/zlib)

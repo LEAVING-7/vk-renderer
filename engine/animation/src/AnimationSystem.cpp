@@ -95,22 +95,26 @@ void AnimationSystem::Load(const World &world, const AssetRegistry &assets, floa
       state_.time = start_time;
     }
   }
+  force_sample_ = true;
 }
 
 void AnimationSystem::SelectAsset(AssetId asset) {
   active_asset_ = asset;
   state_ = AnimationState{};
   state_.current = 0;
+  force_sample_ = true;
 }
 
 void AnimationSystem::Update(double delta_seconds, World &world, const AssetRegistry &assets) {
   if (!active_asset_.Valid() || state_.current < 0) {
     return;
   }
-  const ModelData *model = assets.Model(active_asset_);
+  const AssetId active_asset = active_asset_;
+  const ModelData *model = assets.Model(active_asset);
   if (model == nullptr || static_cast<std::size_t>(state_.current) >= model->animations.size()) {
     return;
   }
+  const bool was_playing = force_sample_ || state_.playing;
   const Animation &selected = model->animations[static_cast<std::size_t>(state_.current)];
   if (state_.playing) {
     state_.time += static_cast<float>(delta_seconds) * state_.speed;
@@ -122,6 +126,12 @@ void AnimationSystem::Update(double delta_seconds, World &world, const AssetRegi
         state_.playing = false;
       }
     }
+  }
+  const bool changed = was_playing || active_asset != sampled_asset_
+                       || state_.current != sampled_current_ || state_.time != sampled_time_;
+  if (!changed) {
+    // Paused and unchanged: leave manually edited transforms untouched.
+    return;
   }
   for (const entt::entity root : world.Registry().view<PrefabRoot>()) {
     const PrefabRoot &prefab = world.Registry().get<PrefabRoot>(root);
@@ -137,6 +147,10 @@ void AnimationSystem::Update(double delta_seconds, World &world, const AssetRegi
                              prefab.node_entities[static_cast<std::size_t>(channel.node)]);
     }
   }
+  sampled_asset_ = active_asset;
+  sampled_current_ = state_.current;
+  sampled_time_ = state_.time;
+  force_sample_ = false;
 }
 
 }  // namespace vkr

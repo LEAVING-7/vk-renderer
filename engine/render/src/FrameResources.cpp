@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "gpu/GpuCommon.hpp"
+#include "core/Grow.hpp"
 #include "core/Log.hpp"
 
 namespace vkr {
@@ -93,7 +94,7 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
   if (capacity <= draw_capacity_) {
     return true;
   }
-  const std::uint32_t new_capacity = std::max(capacity, 64U);
+  const std::uint32_t new_capacity = GrowCapacity(capacity);
   const VkDeviceSize arg_bytes =
       static_cast<VkDeviceSize>(kArgCount) * new_capacity * sizeof(VkDrawIndexedIndirectCommand);
   const VkDeviceSize count_bytes = CountBufferBytes();
