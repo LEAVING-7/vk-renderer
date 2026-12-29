@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <string>
 
+#include "core/MathUtil.hpp"
 #include "editor/DebugUi.hpp"
 
 #include <imgui.h>
@@ -48,6 +49,28 @@ void DebugUi::BuildSceneWindow(const UiContext &context) {
   ImGui::SameLine();
   const std::size_t entity_count = registry.view<LocalTransform>().size();
   ImGui::Text("%zu entities", entity_count);
+  glm::vec3 light_target(0.0F);
+  if (context.camera != nullptr) {
+    light_target = glm::vec3(context.camera->target[0], context.camera->target[1],
+                             context.camera->target[2]);
+  }
+  if (ImGui::Button("Add point light")) {
+    const entt::entity light = context.world->CreateEntity("Point light");
+    context.world->Registry().emplace<PointLight>(light);
+    context.world->Registry().get<LocalTransform>(light).translation =
+        light_target + glm::vec3(0.8F, 0.9F, 0.6F);
+    context.world->MarkTransformDirty(light);
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Add spot light")) {
+    const entt::entity light = context.world->CreateEntity("Spot light");
+    context.world->Registry().emplace<SpotLight>(light);
+    LocalTransform local;
+    local.translation = light_target + glm::vec3(1.2F, 2.0F, 1.2F);
+    local.rotation = QuatLookAlong(light_target - local.translation);
+    context.world->Registry().get<LocalTransform>(light) = local;
+    context.world->MarkTransformDirty(light);
+  }
   if (!registry.valid(selected_entity_)) {
     selected_entity_ = entt::null;
   }
@@ -98,6 +121,12 @@ void DebugUi::DrawEntityTree(const UiContext &context, entt::entity entity) {
   }
   if (registry.all_of<DirectionalLight>(entity)) {
     label += " [light]";
+  }
+  if (registry.all_of<PointLight>(entity)) {
+    label += " [point light]";
+  }
+  if (registry.all_of<SpotLight>(entity)) {
+    label += " [spot light]";
   }
   if (registry.all_of<PrefabRoot>(entity)) {
     label += " [prefab]";

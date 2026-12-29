@@ -5,6 +5,7 @@
 #include <string>
 
 #include "core/Log.hpp"
+#include "core/MathUtil.hpp"
 #include "input/Input.hpp"
 #include "platform/App.hpp"
 #include "render/RenderTypes.hpp"
@@ -65,6 +66,31 @@ class SampleGame final : public vkr::platform::App {
     vkr::World &world = engine_.World();
     const entt::entity light = world.CreateEntity("Sun");
     world.Registry().emplace<vkr::DirectionalLight>(light);
+    const entt::entity point_light = world.CreateEntity("Fill light");
+    vkr::PointLight fill;
+    fill.color[0] = 0.4F;
+    fill.color[1] = 0.65F;
+    fill.color[2] = 1.0F;
+    fill.intensity = 35.0F;
+    fill.range = 12.0F;
+    world.Registry().emplace<vkr::PointLight>(point_light, fill);
+    world.Registry().get<vkr::LocalTransform>(point_light).translation = {2.5F, 2.2F, 2.5F};
+    world.MarkTransformDirty(point_light);
+    const entt::entity spot_light = world.CreateEntity("Key spot");
+    vkr::SpotLight key_spot;
+    key_spot.color[0] = 1.0F;
+    key_spot.color[1] = 0.8F;
+    key_spot.color[2] = 0.55F;
+    key_spot.intensity = 70.0F;
+    key_spot.range = 15.0F;
+    key_spot.inner_angle_deg = 14.0F;
+    key_spot.outer_angle_deg = 28.0F;
+    world.Registry().emplace<vkr::SpotLight>(spot_light, key_spot);
+    vkr::LocalTransform spot_local;
+    spot_local.translation = {-2.5F, 3.5F, 2.0F};
+    spot_local.rotation = vkr::QuatLookAlong(-spot_local.translation);
+    world.Registry().get<vkr::LocalTransform>(spot_light) = spot_local;
+    world.MarkTransformDirty(spot_light);
     camera_entity_ = world.CreateEntity("Camera");
     world.Registry().emplace<vkr::CameraComponent>(camera_entity_);
     camera_.InitFromWorld(world, engine_.Assets(), camera_entity_);

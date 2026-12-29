@@ -4,6 +4,7 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 namespace vkr {
 
@@ -15,6 +16,25 @@ inline auto MatPerspective(float fov_y, float aspect, float znear, float zfar) -
   glm::mat4 proj = glm::perspectiveRH_ZO(fov_y, aspect, znear, zfar);
   proj[1][1] *= -1.0F;
   return proj;
+}
+
+// Orientation whose local -Z axis points along `forward` (cameras and spot
+// lights use this forward convention).
+inline auto QuatLookAlong(const glm::vec3 &forward,
+                          const glm::vec3 &up = glm::vec3(0.0F, 1.0F, 0.0F)) -> glm::quat {
+  glm::vec3 f = forward;
+  const float length = glm::length(f);
+  f = length > 1e-6F ? f / length : glm::vec3(0.0F, 0.0F, -1.0F);
+  glm::vec3 up_use = up;
+  const float up_length = glm::length(up_use);
+  up_use = up_length > 1e-6F ? up_use / up_length : glm::vec3(0.0F, 1.0F, 0.0F);
+  if (std::abs(glm::dot(f, up_use)) > 0.999F) {
+    up_use = std::abs(f.y) < 0.999F ? glm::vec3(0.0F, 1.0F, 0.0F) : glm::vec3(1.0F, 0.0F, 0.0F);
+  }
+  const glm::vec3 right = glm::normalize(glm::cross(f, up_use));
+  const glm::vec3 real_up = glm::cross(right, f);
+  const glm::mat3 basis(right, real_up, -f);
+  return glm::normalize(glm::quat_cast(basis));
 }
 
 // Eye position for the orbit camera (spherical angles around the target).

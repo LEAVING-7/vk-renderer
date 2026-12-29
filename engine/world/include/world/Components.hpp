@@ -79,11 +79,31 @@ struct CameraComponent {
 };
 
 // Editable directional light; RenderSync converts azimuth/elevation/intensity
-// into a RenderWorld light description.
+// into a RenderWorld light description (feeds the cascaded shadow map path).
 struct DirectionalLight {
   float azimuth_deg = 40.0F;
   float elevation_deg = 55.0F;
   float intensity = 5.0F;
+  bool active = true;
+};
+
+// Omnidirectional local light positioned at the owning entity's world
+// transform. Intensity is in candela-like units with inverse-square falloff.
+struct PointLight {
+  float color[3] = {1.0F, 1.0F, 1.0F};
+  float intensity = 50.0F;
+  float range = 10.0F;
+  bool active = true;
+};
+
+// Cone-shaped local light positioned at the owning entity's world transform
+// and emitting along its local -Z axis.
+struct SpotLight {
+  float color[3] = {1.0F, 1.0F, 1.0F};
+  float intensity = 80.0F;
+  float range = 15.0F;
+  float inner_angle_deg = 18.0F;
+  float outer_angle_deg = 35.0F;
   bool active = true;
 };
 

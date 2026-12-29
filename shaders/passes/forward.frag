@@ -9,6 +9,7 @@
 #include "shaders/common/bindings.glsl"
 #include "shaders/common/pass_bindings.glsl"
 #include "shaders/common/brdf.glsl"
+#include "shaders/common/lighting.glsl"
 #include "shaders/common/material.glsl"
 #include "shaders/common/shadow.glsl"
 
@@ -79,6 +80,9 @@ void main() {
     const vec3 base_attenuation = vec3(1.0) - surface.clearcoat * cc_fresnel;
     vec3 color = (base_attenuation * (diffuse + specular) + surface.clearcoat * clearcoat_spec) *
                  lighting.light_color.rgb * n_dot_l * shadow;
+    color += EvaluateLocalLights(v_world_pos, surface.normal, view_dir, surface.base_color,
+                                 surface.metallic, surface.roughness, f0, surface.clearcoat,
+                                 surface.clearcoat_roughness);
 
     const float env_intensity = lighting.env_params.x;
     if (env_intensity > 0.001) {

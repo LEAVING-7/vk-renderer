@@ -2,6 +2,7 @@
 
 #include "core/Grow.hpp"
 #include "core/Handle.hpp"
+#include "core/MathUtil.hpp"
 
 namespace vkr::test {
 namespace {
@@ -48,6 +49,23 @@ VKR_TEST(HandleGenerationWrapsWithoutZero) {
     handle = table.Create(static_cast<int>(i));
     VKR_CHECK(handle.generation != 0);
   }
+}
+
+VKR_TEST(QuatLookAlongAlignsNegativeZWithForward) {
+  const glm::quat horizontal = QuatLookAlong(glm::vec3(1.0F, 0.0F, 0.0F));
+  const glm::vec3 right_forward = horizontal * glm::vec3(0.0F, 0.0F, -1.0F);
+  VKR_CHECK_NEAR(right_forward.x, 1.0F, 1e-5F);
+  VKR_CHECK_NEAR(right_forward.y, 0.0F, 1e-5F);
+  VKR_CHECK_NEAR(right_forward.z, 0.0F, 1e-5F);
+  const glm::vec3 up_after = horizontal * glm::vec3(0.0F, 1.0F, 0.0F);
+  VKR_CHECK_NEAR(up_after.y, 1.0F, 1e-5F);
+
+  const glm::vec3 down(0.0F, -1.0F, 0.0F);
+  const glm::quat vertical = QuatLookAlong(down);
+  const glm::vec3 down_forward = vertical * glm::vec3(0.0F, 0.0F, -1.0F);
+  VKR_CHECK_NEAR(down_forward.x, 0.0F, 1e-5F);
+  VKR_CHECK_NEAR(down_forward.y, -1.0F, 1e-5F);
+  VKR_CHECK_NEAR(down_forward.z, 0.0F, 1e-5F);
 }
 
 VKR_TEST(GrowCapacityUsesPowerOfTwoGrowth) {

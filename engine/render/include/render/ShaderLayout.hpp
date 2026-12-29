@@ -35,12 +35,31 @@ struct FrameData {
   std::uint32_t env2_indices[4] = {};  // DFG LUT image/sampler, unused, unused
   std::uint64_t material_table = 0;    // global material table device address
   std::uint64_t instance_table = 0;    // frame slot instance buffer device address
+  std::uint64_t light_table = 0;       // frame slot local light buffer device address
+  std::uint32_t light_count = 0;       // active point/spot lights in light_table
+  std::uint32_t light_pad0 = 0;
 };
 
-static_assert(sizeof(FrameData) == 96);
+static_assert(sizeof(FrameData) == 112);
 static_assert(offsetof(FrameData, env2_indices) == 64);
 static_assert(offsetof(FrameData, material_table) == 80);
 static_assert(offsetof(FrameData, instance_table) == 88);
+static_assert(offsetof(FrameData, light_table) == 96);
+static_assert(offsetof(FrameData, light_count) == 104);
+
+// GLSL layout mirror of one local light (point/spot, 64 bytes), addressed by
+// buffer device address from FrameData::light_table.
+struct GpuLightData {
+  float position_range[4] = {};   // xyz world position, w range
+  float direction_outer[4] = {};  // xyz emission direction (spot), w cos(outer cone)
+  float color_inner[4] = {};      // rgb color * intensity, w cos(inner cone)
+  std::uint32_t type_params[4] = {};  // x: 0 point, 1 spot
+};
+
+static_assert(sizeof(GpuLightData) == 64);
+static_assert(offsetof(GpuLightData, direction_outer) == 16);
+static_assert(offsetof(GpuLightData, color_inner) == 32);
+static_assert(offsetof(GpuLightData, type_params) == 48);
 
 struct LightingData {
   float light_dir[4] = {};

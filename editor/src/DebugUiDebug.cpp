@@ -123,11 +123,15 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   ImGui::Separator();
   ImGui::TextUnformatted("Lighting");
   DirectionalLight *primary_light = nullptr;
+  std::size_t point_lights = 0;
+  std::size_t spot_lights = 0;
   if (context.world != nullptr) {
     for (const entt::entity entity : context.world->Registry().view<DirectionalLight>()) {
       primary_light = &context.world->Registry().get<DirectionalLight>(entity);
       break;
     }
+    point_lights = context.world->Registry().view<PointLight>().size();
+    spot_lights = context.world->Registry().view<SpotLight>().size();
   }
   if (primary_light != nullptr) {
     ImGui::SliderFloat("light azimuth", &primary_light->azimuth_deg, -180.0F, 360.0F,
@@ -138,6 +142,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   } else {
     ImGui::TextUnformatted("No directional light entity.");
   }
+  ImGui::Text("%zu point, %zu spot lights (add in Scene window)", point_lights, spot_lights);
   ImGui::SliderFloat("exposure", &context.settings->exposure, 0.05F, 4.0F, "%.2f");
   ImGui::SliderFloat("env intensity", &context.settings->env_intensity, 0.0F, 3.0F, "%.2f");
   ImGui::Separator();

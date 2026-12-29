@@ -200,4 +200,75 @@ VKR_TEST(RenderWorldObjectSlotsReuseAfterTimeline) {
   VKR_CHECK(draw_list.Items()[2].active);
 }
 
+VKR_TEST(LocalLightsPackAndPrimaryStaysDirectional) {
+  RenderWorld world;
+  LightDesc point;
+  point.type = LightType::kPoint;
+  point.position = {1.0F, 2.0F, 3.0F};
+  point.color = {1.0F, 0.5F, 0.25F};
+  point.intensity = 20.0F;
+  point.range = 8.0F;
+  const LightHandle point_handle = world.AddLight(point);
+  VKR_REQUIRE(point_handle);
+
+  LightDesc spot;
+  spot.type = LightType::kSpot;
+  spot.position = {0.0F, 5.0F, 2.0F};
+  spot.direction = {0.0F, -2.0F, 0.0F};  // normalized during packing
+  spot.color = {0.2F, 0.4F, 0.6F};
+  spot.intensity = 30.0F;
+  spot.range = 12.0F;
+  spot.inner_cone_deg = 30.0F;
+  spot.outer_cone_deg = 60.0F;
+  const LightHandle spot_handle = world.AddLight(spot);
+  VKR_REQUIRE(spot_handle);
+
+  // Non-directional lights must never become the CSM primary light.
+  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 5.0F, 1e-5F);
+
+  LightDesc directional;
+  directional.direction = {0.0F, 1.0F, 0.0F};
+  directional.intensity = 2.5F;
+  const LightHandle directional_handle = world.AddLight(directional);
+  VKR_REQUIRE(directional_handle);
+  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 2.5F, 1e-5F);
+  directional.intensity = 4.0F;
+  world.UpdateLight(directional_handle, directional);
+  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 4.0F, 1e-5F);
+
+  GpuLightData packed{};
+  VKR_CHECK(!PackLightData(directional, packed));
+
+  VKR_REQUIRE(PackLightData(point, packed));
+  VKR_CHECK_NEAR(packed.position_range[0], 1.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.position_range[1], 2.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.position_range[2], 3.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.position_range[3], 8.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.color_inner[0], 20.0F, 1e-4F);
+  VKR_CHECK_NEAR(packed.color_inner[1], 10.0F, 1e-4F);
+  VKR_CHECK_NEAR(packed.color_inner[2], 5.0F, 1e-4F);
+  VKR_CHECK(packed.type_params[0] == 0U);
+
+  VKR_REQUIRE(PackLightData(spot, packed));
+  VKR_CHECK_NEAR(packed.direction_outer[0], 0.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.direction_outer[1], -1.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.direction_outer[2], 0.0F, 1e-5F);
+  VKR_CHECK_NEAR(packed.direction_outer[3], 0.5F, 1e-5F);        // cos(60 deg)
+  VKR_CHECK_NEAR(packed.color_inner[3], 0.8660254F, 1e-4F);      // cos(30 deg)
+  VKR_CHECK_NEAR(packed.color_inner[2], 18.0F, 1e-4F);
+  VKR_CHECK(packed.type_params[0] == 1U);
+
+  LightDesc disabled = point;
+  disabled.intensity = 0.0F;
+  VKR_CHECK(!PackLightData(disabled, packed));
+
+  world.RemoveLight(directional_handle);
+  VKR_CHECK(world.PrimaryLight().type == LightType::kDirectional);
+  VKR_CHECK_NEAR(world.PrimaryLight().intensity, 5.0F, 1e-5F);  // default directional
+  world.RemoveLight(point_handle);
+  world.RemoveLight(spot_handle);
+}
+
 }  // namespace vkr::test

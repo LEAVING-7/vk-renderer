@@ -62,16 +62,18 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
     `Parent`/`Children`、`Visibility`、`DirtyTransform`、`MeshRenderer`
     （`AssetId mesh` + 可选 `AssetId material` 覆盖）、`RenderProxy`
     （运行时 `InstanceHandle`，不存盘）、`PrefabRoot`/`PrefabNode`、
-    `CameraComponent`、`DirectionalLight`。
+    `CameraComponent`、`DirectionalLight`、`PointLight`、`SpotLight`。
   - `World`：实体创建/销毁、glTF prefab 实例化（根实体 + 节点实体树 + 动画节点映射）、
     pose 重置、可见性继承、世界包围盒；`entt::entity` 只在运行时使用，存档用 `StableId`。
   - `TransformSystem`：只处理带 `DirtyTransform` 的子树，按深度排序父先子后更新。
     `World::SetParent` 会沿祖先链检查并拒绝成环。
   - `RenderSync`：world → render 的唯一通道；按资产懒创建纹理/材质/mesh，为
-    `MeshRenderer` 实体创建/更新/销毁 `RenderWorld` 实例和 `RenderProxy`，同步方向光，
-    采集选中子树 outline 句柄，模型资产卸载后经时间线延迟释放 GPU 资源。
-  - `Serialization`：版本化文本场景格式 `.vkrscene`（prefab 路径 + root TRS +
-    方向光；未知字段忽略、缺失字段默认）。
+    `MeshRenderer` 实体创建/更新/销毁 `RenderWorld` 实例和 `RenderProxy`，同步方向光、
+    点光源与聚光灯（位置/朝向取自实体 `WorldTransform`），采集选中子树 outline 句柄，
+    模型资产卸载后经时间线延迟释放 GPU 资源。
+  - `Serialization`：基于 Glaze 的版本化 JSON 场景格式 `.vkrscene`（version 3；
+    prefab 路径 + root TRS + 方向光/点光/聚光；未知字段忽略、缺失字段默认；读取时仍兼容
+    旧版 v1/v2 行格式）。
 - `vkr_animation`：`AnimationSystem` 驱动 `PrefabRoot` 的节点实体（glTF 动画通道按节点
   索引映射到实体），采样写入 `LocalTransform` 并标脏；暂停且时间/片段未变化时不再采样，
   保留手动编辑。
@@ -114,6 +116,7 @@ SDL 回调集中在 `engine/platform/src/SdlEntry.cpp`，由 CMake `vkr_add_app(
 | `third_party/zlib` | `https://github.com/madler/zlib.git` | `3a4e515` |
 | `third_party/imgui` | `https://github.com/ocornut/imgui.git` | `db0f247`（1.93.2 WIP） |
 | `third_party/entt` | `https://github.com/skypjack/entt.git` | `v3.15.0`（`d4014c7`） |
+| `third_party/glaze` | `https://github.com/stephenberry/glaze.git` | `v9.1.0`（`43b175e`） |
 
 KTX 不使用子模块：通过 `find_package(KTX)` 使用本机安装的 KTX-Software
 CMake 包（默认提示路径 `D:/MyPrograms/KTX-Software`，可用 `KTX_DIR` 缓存变量
@@ -126,7 +129,7 @@ git submodule update --init --recursive
 ```
 
 zlib 与 libspng 是静态自建目标（`ZLIB::ZLIBSTATIC` + 手动 `spng` 目标，
-不用 libspng 自带 CMake 的系统 ZLIB `find_package`）；glm/cgltf/entt 为
+不用 libspng 自带 CMake 的系统 ZLIB `find_package`）；glm/cgltf/entt/glaze 为
 INTERFACE 目标，imgui 为静态目标，在 CMake 中定义。
 
 ## 依赖与工具链
@@ -189,7 +192,8 @@ cmake --build --preset win-mingw-release
 
 - `--model <path>`：要加载的 glTF/GLB 路径（查看器必填；示例预置默认场景，
   显式参数可覆盖）。
-- `--scene <path>`：加载 `.vkrscene` 场景文件（prefab + 方向光），可替代 `--model`。
+- `--scene <path>`：加载 `.vkrscene` JSON 场景文件（prefab + 方向光/点光/聚光），可替代
+  `--model`；旧版行格式也会被兼容读取。
 - `--save-scene <path>`：初始化完成后把当前 world 写出为 `.vkrscene`。
 - `--add-model <path>`：额外实例化一个模型到同一 world（可重复）。
 - `--frames <N>`：提交并呈现 N 帧后正常退出；缺省或 `0` 表示持续运行到窗口关闭或按 ESC。
@@ -241,12 +245,12 @@ apps/viewer/  Application.*（组合根）、Options.*、Main.cpp（CreateApp �
 games/sample/ 最小示例游戏（不链接 editor）
 assets/       animated_cube 示例模型（cube.gltf / cube.bin）
 shaders/
-  common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、material.glsl、
-              shadow.glsl、cubemap.glsl、cull_common.glsl
+  common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
+              material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
               shadow/gbuffer/ao/lighting/forward/highlight/tonemap 与
               bake_irradiance/prefilter/dfg + fullscreen.vert
-third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt 子模块
+third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze 子模块
 tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
 ```
 
@@ -281,11 +285,12 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
   近似为半透明。
 - **世界与 prefab**：`World::InstantiatePrefab` 为 glTF 的每个节点创建实体（含
   `PrefabNode` 初始 TRS 与节点映射，挂在 prefab 根实体下），带 mesh 的节点添加
-  `MeshRenderer`，glTF 相机节点添加 `CameraComponent`；`DirectionalLight` 也是普通
-  实体组件。`World::MarkTransformDirty` 递归标记子树，`TransformSystem` 按深度更新。
+  `MeshRenderer`，glTF 相机节点添加 `CameraComponent`；`DirectionalLight`、`PointLight`、
+  `SpotLight` 也是普通实体组件（局部光源用实体变换定位/定向）。`World::MarkTransformDirty`
+  递归标记子树，`TransformSystem` 按深度更新。
   `RenderSync` 每帧遍历 `MeshRenderer + WorldTransform`，懒创建该模型 GPU 资源、按 mesh
   句柄创建 `RenderWorld` 实例并推送 transform/可见性/材质覆盖；模型卸载后无引用时释放
-  纹理/材质/网格。资产序列化为 `.vkrscene` 文本格式（带版本号）。
+  纹理/材质/网格。资产序列化为 `.vkrscene` JSON（Glaze，带版本号），旧版行格式可兼容读取。
 - **资源生命周期**：`GpuContext` 创建一次；`FrameLoop` 持有 swapchain、`FrameSync` 与
   每槽位命令池/命令缓冲，resize 仅重建 swapchain 并保留 `FrameSync` 的 timeline 值。
   `Renderer` 每次 swapchain 重建时重建 `RenderTargets`，不调用 `vkDeviceWaitIdle`。
@@ -313,7 +318,10 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
   - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
-    buffer device address 写入 `FrameData.material_table`；`RenderWorld` 持有按稳定
+    buffer device address 写入 `FrameData.material_table`；局部光源使用每帧槽位双缓冲
+    host-visible SSBO（最多 256 个 `GpuLightData` × 64 字节），每帧 `UploadLights(slot)`
+    打包点光/聚光并在 `FrameData.light_table`/`light_count` 中传递；方向光单独保留在
+    `LightingData` 中供 CSM 使用。`RenderWorld` 持有按稳定
     object ID 索引的持久化 object buffer（每槽位 `InstanceData` + `CullItem`，双缓冲
     per-frame 写入）以及两份 ping-pong 可见性 buffer，同样通过 BDA 访问。每槽位的三套
     indirect args/count buffer（frustum/shadow、occlusion phase 2、previous-visible
@@ -357,6 +365,9 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
     效果），与材质 occlusion 纹理（若 glTF 提供）共同作用。
   - 光照/透明共用 `shaders/common/brdf_core.glsl` / `brdf.glsl`：GGX + height-correlated
     Smith、漫反射乘 `1-F`、clearcoat 按 Fresnel 衰减底层、IBL split-sum + 多散射能量补偿。
+    `shaders/common/lighting.glsl::EvaluateLocalLights` 遍历 `frame.light_table` 中的点光
+    （`1/d²` + 平滑距离窗）与聚光（额外内/外锥 smoothstep），在 lighting.frag 与
+    forward.frag 中与方向光一起累加；当前不做局部光源阴影，clustered 分配留待后续。
   - IBL 环境在 `GpuContext::Init` 中由 `gpu/EnvironmentBaker` 烘焙一次：程序化 studio
     equirect → SH9 辐照度 cubemap（32²）+ GGX 预滤波 cubemap（128², 6 mip）+ DFG LUT
     （128²），全部注册到 bindless。
@@ -372,12 +383,15 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
   后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
   提供 “Hi-Z occlusion cull” 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
   窗口显示资产/实体/顶点统计与 GPU 可见 draw calls/triangles；Scene 窗口提供
-  Add instance、实体树和资产 unload 按钮；Inspector 编辑实体组件。
+  Add instance、Add point light / Add spot light、实体树和资产 unload 按钮；Inspector
+  编辑实体组件（含点光/聚光颜色、强度、范围与锥角）。
 - **多显示器 DPI**：`Window` 以 `SDL_WINDOW_HIGH_PIXEL_DENSITY` 创建；`DebugUi` 用
   `SDL_GetWindowDisplayScale` 与 `FontScaleDpi` 按帧同步，不调用 Win32 专有 DPI API。
 - **跨平台约束**：渲染代码只依赖 SDL3（仅 platform/gpu/window）+ volk + 标准 C++，
   不调用 Win32 API；路径同时接受 `/` 和 `\`；着色器/UBO 使用显式布局
   （std140/430 + static_assert）；截图层仅桌面端（Android 不要传 `--screenshot`）。
+  文件读写统一使用 C stdio（`std::fopen`/`fread`/`fwrite`），不要引入
+  `iostream`/`fstream`/`sstream` 等 C++ 流。
   `vkwrap` 的 `Swapchain` 额外请求 `TRANSFER_SRC` usage 以支持 `--capture` 回读，并在
   能力不支持时自动省略。
 - **ImGui 后端注意**：以 `IMGUI_IMPL_VULKAN_USE_VOLK` 编译（链接 `vkwrap_volk`），初始化前
@@ -393,9 +407,9 @@ tests/       纯 CPU 单元测试（CTest，vkr_tests 目标）
 - [ ] **Cooker / 运行时资产格式**：`tools/cooker`（glTF→`.mesh/.tex/.mat/.prefab` +
   manifest、meshoptimizer 网格优化/量化、KTX2 纹理压缩、热重载与文件监视）；当前
   `AssetRegistry` 加载原始 glTF 并在 worker 线程解码纹理，`ModelData` 尚未 cook。
-- [ ] **点光源 / 聚光灯**：`RenderWorld::AddLight` 已支持多灯句柄存储，但渲染器目前
-  只消费首个方向光用于 CSM 与光照；后续在 `LightingData`/shader 支持多光源与 clustered
-  lighting，并为点光/聚光增加阴影方案。
+- [ ] **Clustered lighting / 局部光源阴影**：点光源与聚光灯直接光照已实现（每帧槽位
+  SSBO + `shaders/common/lighting.glsl` 全量循环，`PointLight`/`SpotLight` 经 `RenderSync`
+  同步，最多 256 盏）；后续改为 clustered/tiled 分配，并增加点光立方阴影与聚光阴影贴图。
 - [ ] **TAA / Bloom / 独立 Exposure pass**：当前 ACES 曝光在 tonemap 中完成，曝光作为
   `RenderSettings` 传入。
 - [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，

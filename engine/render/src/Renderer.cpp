@@ -307,6 +307,10 @@ auto Renderer::Render(FrameInput &input) -> Result {
   if (begin == FrameBeginResult::kFailure) {
     return Result::kFailure;
   }
+  if (!world_->UploadLights(frame.slot)) {
+    vkr::log::Error("failed to upload local light buffer");
+    return Result::kFailure;
+  }
   (void)profiler_.ReadPrevious(device_, frame.slot, pass_timings_);
   std::array<std::uint32_t, FrameResources::kCountEntryCount> gpu_counts{};
   if (frame_resources_.ReadStats(frame.slot, gpu_counts)) {
@@ -353,6 +357,8 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.env2_indices[1] = env.dfg_sampler;
   frame_data.material_table = context_.Materials().Address();
   frame_data.instance_table = world_->InstanceAddress(frame.slot);
+  frame_data.light_table = world_->LightAddress(frame.slot);
+  frame_data.light_count = world_->LightCount();
   if (!PrepareFrameUniforms(frame.slot, input, cascades, frame_data)) {
     return Result::kFailure;
   }

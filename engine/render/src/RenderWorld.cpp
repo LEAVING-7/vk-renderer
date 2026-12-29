@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -10,11 +11,48 @@
 
 #include "core/Grow.hpp"
 #include "core/Log.hpp"
+#include "core/MathUtil.hpp"
 #include "gpu/GpuContext.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/DebugUtils.hpp"
 
 namespace vkr {
+
+auto PackLightData(const LightDesc &desc, GpuLightData &out) -> bool {
+  if (desc.type == LightType::kDirectional) {
+    return false;
+  }
+  const float intensity = std::max(desc.intensity, 0.0F);
+  if (!(intensity > 0.0F) || !(desc.range > 0.0F)) {
+    return false;
+  }
+  out = GpuLightData{};
+  out.position_range[0] = desc.position.x;
+  out.position_range[1] = desc.position.y;
+  out.position_range[2] = desc.position.z;
+  out.position_range[3] = desc.range;
+  glm::vec3 direction = desc.direction;
+  const float length = glm::length(direction);
+  direction = length > 1e-6F ? direction / length : glm::vec3(0.0F, 0.0F, -1.0F);
+  out.direction_outer[0] = direction.x;
+  out.direction_outer[1] = direction.y;
+  out.direction_outer[2] = direction.z;
+  out.color_inner[0] = std::max(desc.color.x, 0.0F) * intensity;
+  out.color_inner[1] = std::max(desc.color.y, 0.0F) * intensity;
+  out.color_inner[2] = std::max(desc.color.z, 0.0F) * intensity;
+  if (desc.type == LightType::kSpot) {
+    const float outer = std::clamp(desc.outer_cone_deg, 0.5F, 179.0F);
+    const float inner = std::clamp(desc.inner_cone_deg, 0.0F, outer);
+    out.direction_outer[3] = std::cos(outer * kPi / 180.0F);
+    out.color_inner[3] = std::cos(inner * kPi / 180.0F);
+    out.type_params[0] = 1;
+  } else {
+    out.direction_outer[3] = -2.0F;
+    out.color_inner[3] = -2.0F;
+    out.type_params[0] = 0;
+  }
+  return true;
+}
 
 auto LoadMipZero(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
                  const vkw::Image &image, VkExtent2D extent, std::span<const std::byte> data)
@@ -188,6 +226,19 @@ auto RenderWorld::Init(GpuContext &context) -> bool {
       return false;
     }
   }
+  const auto light_flags =
+      VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
+  for (vkw::Buffer &buffer : light_buffers_) {
+    buffer = context.Allocator().CreateBuffer(HostBufferDesc(
+        static_cast<VkDeviceSize>(kMaxLocalLights) * sizeof(GpuLightData), light_flags));
+    if (!buffer || buffer.Address() == 0) {
+      vkr::log::Error("failed to create local light buffer");
+      Shutdown();
+      return false;
+    }
+  }
+  local_light_count_ = 0;
+  warned_light_overflow_ = false;
   return Commit(0);
 }
 
@@ -477,12 +528,44 @@ void RenderWorld::RemoveLight(LightHandle handle) { lights_.Destroy(handle); }
 
 auto RenderWorld::PrimaryLight() const -> const LightDesc & {
   for (const auto &slot : lights_.Slots()) {
-    if (slot.alive) {
+    if (slot.alive && slot.value.type == LightType::kDirectional) {
       return slot.value;
     }
   }
   static const LightDesc kDefaultLight{};
   return kDefaultLight;
+}
+
+auto RenderWorld::UploadLights(std::uint32_t slot) -> bool {
+  if (slot >= kFrameSlots || !light_buffers_[slot]) {
+    return false;
+  }
+  std::array<GpuLightData, kMaxLocalLights> packed{};
+  std::uint32_t count = 0;
+  bool truncated = false;
+  for (const auto &entry : lights_.Slots()) {
+    if (!entry.alive || entry.value.type == LightType::kDirectional) {
+      continue;
+    }
+    if (count >= kMaxLocalLights) {
+      truncated = true;
+      break;
+    }
+    GpuLightData data{};
+    if (PackLightData(entry.value, data)) {
+      packed[count++] = data;
+    }
+  }
+  if (truncated && !warned_light_overflow_) {
+    vkr::log::Warning("local light count exceeds {}; extra lights are ignored",
+                      kMaxLocalLights);
+    warned_light_overflow_ = true;
+  }
+  local_light_count_ = count;
+  if (count == 0) {
+    return true;
+  }
+  return light_buffers_[slot].Write(std::span<const GpuLightData>(packed.data(), count));
 }
 
 auto RenderWorld::Commit(std::uint64_t retire_timeline_value) -> bool {
@@ -711,6 +794,11 @@ void RenderWorld::Shutdown() {
   object_high_water_ = 0;
   free_object_slots_.clear();
   pending_slot_frees_.clear();
+  for (vkw::Buffer &buffer : light_buffers_) {
+    buffer.Reset();
+  }
+  local_light_count_ = 0;
+  warned_light_overflow_ = false;
   arena_dirty_ = false;
   pending_uploads_ = false;
   context_ = nullptr;

@@ -48,6 +48,22 @@ auto LightDirectionFromAngles(const DirectionalLight &light) -> glm::vec3 {
   return glm::vec3(std::cos(el) * std::sin(az), std::sin(el), std::cos(el) * std::cos(az));
 }
 
+auto LightWorldMatrix(const entt::registry &registry, entt::entity entity) -> glm::mat4 {
+  if (const WorldTransform *world = registry.try_get<WorldTransform>(entity); world != nullptr) {
+    return world->current;
+  }
+  if (const LocalTransform *local = registry.try_get<LocalTransform>(entity); local != nullptr) {
+    return local->Matrix();
+  }
+  return glm::mat4(1.0F);
+}
+
+auto LightForwardFromMatrix(const glm::mat4 &matrix) -> glm::vec3 {
+  glm::vec3 forward(-matrix[2]);
+  const float length = glm::length(forward);
+  return length > 1e-6F ? forward / length : glm::vec3(0.0F, 0.0F, -1.0F);
+}
+
 }  // namespace
 
 auto RenderSync::EnsureModelResources(const AssetRegistry &assets, RenderWorld &render_world,
@@ -218,21 +234,16 @@ void RenderSync::Run(World &world, AssetRegistry &assets, RenderWorld &render_wo
     }
   }
 
-  // Directional lights -> RenderWorld.
-  for (const entt::entity entity : registry.view<DirectionalLight>()) {
-    const DirectionalLight &light = registry.get<DirectionalLight>(entity);
-    if (!light.active) {
+  // All light components -> RenderWorld. Directional lights feed the CSM path,
+  // point/spot lights go into the per-frame local light table.
+  const auto sync_light = [&](entt::entity entity, const LightDesc &desc, bool active) {
+    if (!active) {
       if (const auto it = lights_.find(entity); it != lights_.end()) {
         render_world.RemoveLight(it->second);
         lights_.erase(it);
       }
-      continue;
+      return;
     }
-    const LightDesc desc{
-        .direction = LightDirectionFromAngles(light),
-        .color = glm::vec3(1.0F),
-        .intensity = light.intensity,
-    };
     if (const auto it = lights_.find(entity); it != lights_.end()) {
       render_world.UpdateLight(it->second, desc);
     } else {
@@ -241,11 +252,56 @@ void RenderSync::Run(World &world, AssetRegistry &assets, RenderWorld &render_wo
         lights_[entity] = handle;
       }
     }
+  };
+
+  for (const entt::entity entity : registry.view<DirectionalLight>()) {
+    const DirectionalLight &light = registry.get<DirectionalLight>(entity);
+    const LightDesc desc{
+        .type = LightType::kDirectional,
+        .direction = LightDirectionFromAngles(light),
+        .color = glm::vec3(1.0F),
+        .intensity = light.intensity,
+    };
+    sync_light(entity, desc, light.active);
+  }
+  for (const entt::entity entity : registry.view<PointLight>()) {
+    const PointLight &light = registry.get<PointLight>(entity);
+    const glm::mat4 world_matrix = LightWorldMatrix(registry, entity);
+    const LightDesc desc{
+        .type = LightType::kPoint,
+        .direction = glm::vec3(0.0F, 0.0F, -1.0F),
+        .color = glm::vec3(light.color[0], light.color[1], light.color[2]),
+        .intensity = light.intensity,
+        .position = glm::vec3(world_matrix[3]),
+        .range = light.range,
+    };
+    sync_light(entity, desc, light.active);
+  }
+  for (const entt::entity entity : registry.view<SpotLight>()) {
+    const SpotLight &light = registry.get<SpotLight>(entity);
+    const glm::mat4 world_matrix = LightWorldMatrix(registry, entity);
+    const LightDesc desc{
+        .type = LightType::kSpot,
+        .direction = LightForwardFromMatrix(world_matrix),
+        .color = glm::vec3(light.color[0], light.color[1], light.color[2]),
+        .intensity = light.intensity,
+        .position = glm::vec3(world_matrix[3]),
+        .range = light.range,
+        .inner_cone_deg = light.inner_angle_deg,
+        .outer_cone_deg = light.outer_angle_deg,
+    };
+    sync_light(entity, desc, light.active);
   }
   for (auto it = lights_.begin(); it != lights_.end();) {
     const entt::entity entity = it->first;
-    const bool alive = registry.valid(entity) && registry.all_of<DirectionalLight>(entity)
-                       && registry.get<DirectionalLight>(entity).active;
+    bool alive = false;
+    if (registry.valid(entity)) {
+      const DirectionalLight *directional = registry.try_get<DirectionalLight>(entity);
+      const PointLight *point = registry.try_get<PointLight>(entity);
+      const SpotLight *spot = registry.try_get<SpotLight>(entity);
+      alive = (directional != nullptr && directional->active)
+              || (point != nullptr && point->active) || (spot != nullptr && spot->active);
+    }
     if (!alive) {
       render_world.RemoveLight(it->second);
       it = lights_.erase(it);

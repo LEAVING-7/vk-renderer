@@ -105,11 +105,30 @@ struct InstanceDesc {
   bool visible = true;
 };
 
+enum class LightType : std::uint32_t {
+  kDirectional = 0,
+  kPoint = 1,
+  kSpot = 2,
+};
+
 struct LightDesc {
-  glm::vec3 direction{0.368F, 0.819F, 0.439F};  // direction from surface towards the light
+  LightType type = LightType::kDirectional;
+  // Directional: direction from the surface towards the light. Spot: direction
+  // the light emits towards (its world-space forward axis).
+  glm::vec3 direction{0.368F, 0.819F, 0.439F};
   glm::vec3 color{1.0F, 1.0F, 1.0F};
   float intensity = 5.0F;
+  // Point/spot world-space position and attenuation cutoff distance.
+  glm::vec3 position{0.0F};
+  float range = 10.0F;
+  // Spot cone half-angles in degrees (inner <= outer).
+  float inner_cone_deg = 18.0F;
+  float outer_cone_deg = 35.0F;
 };
+
+// Converts one render-world light into the GPU local light layout. Returns
+// false for directional lights and for lights with zero intensity or range.
+auto PackLightData(const LightDesc &desc, GpuLightData &out) -> bool;
 
 // Renderer-side scene: owns uploaded meshes (combined vertex/index arena),
 // textures, per-material global table entries, instances, lights, and the
@@ -147,11 +166,29 @@ class RenderWorld final {
   void Remove(InstanceHandle handle, std::uint64_t retire_timeline_value);
 
   // --- Lights -------------------------------------------------------------
+  // Local lights (point/spot) are packed into a per-frame-slot SSBO addressed
+  // through FrameData::light_table; directional lights feed the CSM path and
+  // PrimaryLight() returns the first active directional light.
+  static constexpr std::uint32_t kMaxLocalLights = 256;
+
   auto AddLight(const LightDesc &desc) -> LightHandle;
   void UpdateLight(LightHandle handle, const LightDesc &desc);
   void RemoveLight(LightHandle handle);
   [[nodiscard]]
   auto PrimaryLight() const -> const LightDesc &;
+  [[nodiscard]]
+  auto LightCount() const -> std::uint32_t {
+    return local_light_count_;
+  }
+  [[nodiscard]]
+  auto LightAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots && light_buffers_[slot]
+               ? static_cast<std::uint64_t>(light_buffers_[slot].Address())
+               : 0U;
+  }
+  // Packs the active point/spot lights into the given frame slot's buffer and
+  // flushes host writes. Call after the slot's previous submission retired.
+  auto UploadLights(std::uint32_t slot) -> bool;
 
   // Uploads any pending mesh arena rebuilds / texture uploads and flushes the
   // uploader. Call once before recording a frame.
@@ -328,6 +365,10 @@ class RenderWorld final {
   std::uint32_t object_high_water_ = 0;
   std::vector<std::uint32_t> free_object_slots_;
   std::vector<PendingSlotFree> pending_slot_frees_;
+
+  std::array<vkw::Buffer, kFrameSlots> light_buffers_;
+  std::uint32_t local_light_count_ = 0;
+  bool warned_light_overflow_ = false;
 };
 
 }  // namespace vkr

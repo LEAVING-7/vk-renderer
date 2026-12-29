@@ -19,6 +19,9 @@ layout(set = 0, binding = 1) uniform FrameData {
     uvec4 env2_indices;  // dfg lut image, sampler, unused, unused
     uint64_t material_table;  // device address of the global material table
     uint64_t instance_table;  // device address of this frame slot's instance table
+    uint64_t light_table;     // device address of this frame slot's local light table
+    uint light_count;         // active point/spot lights in light_table
+    uint light_pad0;
 } frame;
 
 layout(set = 0, binding = 2) uniform LightingData {
@@ -61,10 +64,21 @@ struct InstanceData {
     uint pad2;
 };
 
+struct SceneLightData {
+    vec4 position_range;   // xyz world position, w range
+    vec4 direction_outer;  // xyz emission direction (spot), w cos(outer cone)
+    vec4 color_inner;      // rgb color * intensity, w cos(inner cone)
+    uvec4 type_params;     // x: 0 point, 1 spot
+};
+
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MaterialBuffer {
     MaterialData materials[];
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer InstanceBuffer {
     InstanceData instances[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SceneLightBuffer {
+    SceneLightData lights[];
 };

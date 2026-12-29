@@ -120,6 +120,30 @@ void DebugUi::BuildInspectorWindow(const UiContext &context) {
     ImGui::SliderFloat("intensity", &light->intensity, 0.0F, 20.0F, "%.2f");
     ImGui::Checkbox("active", &light->active);
   }
+  if (PointLight *light = registry.try_get<PointLight>(entity); light != nullptr) {
+    ImGui::Separator();
+    ImGui::TextUnformatted("Point light");
+    ImGui::ColorEdit3("color", light->color);
+    ImGui::DragFloat("intensity", &light->intensity, 0.5F, 0.0F, 10000.0F, "%.2f");
+    ImGui::DragFloat("range", &light->range, 0.05F, 0.01F, 1000.0F, "%.2f");
+    ImGui::Checkbox("active", &light->active);
+  }
+  if (SpotLight *light = registry.try_get<SpotLight>(entity); light != nullptr) {
+    ImGui::Separator();
+    ImGui::TextUnformatted("Spot light (emits along -Z)");
+    ImGui::ColorEdit3("color", light->color);
+    ImGui::DragFloat("intensity", &light->intensity, 0.5F, 0.0F, 10000.0F, "%.2f");
+    ImGui::DragFloat("range", &light->range, 0.05F, 0.01F, 1000.0F, "%.2f");
+    if (ImGui::DragFloat("inner angle", &light->inner_angle_deg, 0.25F, 0.0F, 179.0F,
+                         "%.1f deg")) {
+      light->inner_angle_deg = std::clamp(light->inner_angle_deg, 0.0F, light->outer_angle_deg);
+    }
+    if (ImGui::DragFloat("outer angle", &light->outer_angle_deg, 0.25F, 0.0F, 179.0F,
+                         "%.1f deg")) {
+      light->outer_angle_deg = std::clamp(light->outer_angle_deg, light->inner_angle_deg, 179.0F);
+    }
+    ImGui::Checkbox("active", &light->active);
+  }
   ImGui::PopID();
   ImGui::End();
 }
