@@ -109,7 +109,7 @@ void Renderer::CollectGarbage() {
   const std::uint64_t completed = frame_loop_.CompletedTimelineValue(device_);
   context_.CollectGarbage(completed);
   if (world_ != nullptr) {
-    world_->CollectGarbage(completed);
+    world_->CollectGarbage(completed, frame_loop_.LastSubmittedValue());
   }
 }
 
@@ -307,6 +307,17 @@ auto Renderer::Render(FrameInput &input) -> Result {
   if (begin == FrameBeginResult::kFailure) {
     return Result::kFailure;
   }
+  const VkCommandBuffer cmd = frame.cmd;
+  VKW_ASSERT(device_->vkResetCommandBuffer(cmd, 0) == VK_SUCCESS);
+  const VkCommandBufferBeginInfo begin_info{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+  VKW_ASSERT(device_->vkBeginCommandBuffer(cmd, &begin_info) == VK_SUCCESS);
+  if (!world_->RecordUploads(cmd, frame.slot, frame.timeline_value)) {
+    vkr::log::Error("failed to record mesh uploads");
+    return Result::kFailure;
+  }
   if (!world_->UploadLights(frame.slot)) {
     vkr::log::Error("failed to upload local light buffer");
     return Result::kFailure;
@@ -376,13 +387,6 @@ auto Renderer::Render(FrameInput &input) -> Result {
     return Result::kFailure;
   }
 
-  const VkCommandBuffer cmd = frame.cmd;
-  VKW_ASSERT(device_->vkResetCommandBuffer(cmd, 0) == VK_SUCCESS);
-  const VkCommandBufferBeginInfo begin_info{
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-  };
-  VKW_ASSERT(device_->vkBeginCommandBuffer(cmd, &begin_info) == VK_SUCCESS);
   profiler_.BeginFrame(cmd, frame.slot, device_);
 
   RecordInterFrameBarriers(cmd);
@@ -492,7 +496,8 @@ auto Renderer::Render(FrameInput &input) -> Result {
   }
   VKW_ASSERT(device_->vkEndCommandBuffer(cmd) == VK_SUCCESS);
 
-  const FramePresentResult present = frame_loop_.EndFrame(device_, frame);
+  const FramePresentResult present = frame_loop_.EndFrame(
+      device_, frame, uploader_.Timeline(), world_->TextureUploadValue());
   if (present == FramePresentResult::kFailure) {
     return Result::kFailure;
   }

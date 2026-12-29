@@ -69,7 +69,7 @@ auto DrawList::Build(const RenderWorld &render_world, const glm::mat4 &view_matr
     const InstanceHandle instance_handle{.index = instance_index, .generation = entry.generation};
     const glm::mat4 &world = instance.transform;
     const bool mirrored = IsMirrored(world);
-    const bool active = instance.visible;
+    const bool active = instance.visible && mesh->uploaded;
     for (std::size_t primitive_index = 0; primitive_index < mesh->primitives.size();
          ++primitive_index) {
       if (primitive_index >= instance.object_slots.size()) {
@@ -107,6 +107,7 @@ auto DrawList::Build(const RenderWorld &render_world, const glm::mat4 &view_matr
       DrawItem &item = items_[object_slot];
       item.first_index = mesh->index_offset + primitive.first_index;
       item.index_count = primitive.index_count;
+      item.vertex_offset = static_cast<std::int32_t>(mesh->vertex_offset);
       item.category = category;
       item.instance = MakeInstanceData(world, render_world.MaterialTableIndex(material_handle));
       item.center_radius = center_radius;
@@ -161,6 +162,7 @@ auto DrawList::Write(RenderWorld &render_world, std::uint32_t slot) -> bool {
         .category = category,
         .local_index = item.category == DrawCategory::kTransparent ? item.transparent_index : 0U,
         .flags = flags,
+        .vertex_offset = item.vertex_offset,
     };
   }
   if (!render_world.WriteInstances(slot, std::span<const InstanceData>(instance_scratch_))) {

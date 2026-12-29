@@ -91,7 +91,7 @@ auto AssetRegistry::DeriveSubAssetId(AssetId model, AssetKind kind, std::uint32_
 }
 
 auto AssetRegistry::LoadModelDataAndTextures(const std::string &path)
-    -> std::shared_ptr<const ModelData> {
+    -> std::shared_ptr<ModelData> {
   std::unique_ptr<ModelData> loaded = LoadModelData(path);
   if (loaded == nullptr) {
     return nullptr;
@@ -125,7 +125,7 @@ auto AssetRegistry::LoadModelDataAndTextures(const std::string &path)
 }
 
 void AssetRegistry::PublishModel(AssetId id, const std::string &path,
-                                 std::shared_ptr<const ModelData> data) {
+                                 std::shared_ptr<ModelData> data) {
   ModelEntry &entry = models_[id.value];
   entry.id = id;
   entry.path = path;
@@ -168,7 +168,7 @@ auto AssetRegistry::LoadModel(const std::string &path) -> AssetId {
       it != models_.end() && it->second.state == AssetState::kReady) {
     return id;
   }
-  std::shared_ptr<const ModelData> data = LoadModelDataAndTextures(path);
+  std::shared_ptr<ModelData> data = LoadModelDataAndTextures(path);
   PublishModel(id, path, std::move(data));
   return id;
 }
@@ -252,6 +252,37 @@ auto AssetRegistry::Unload(AssetId model) -> bool {
     sub_assets_.erase(id.value);
   }
   models_.erase(it);
+  return true;
+}
+
+void AssetRegistry::ReleaseDecodedTextures(AssetId model) {
+  const auto it = models_.find(model.value);
+  if (it == models_.end() || it->second.state != AssetState::kReady
+      || it->second.data == nullptr) {
+    return;
+  }
+  ModelData &data = *it->second.data;
+  data.decoded_textures.clear();
+  for (Image &image : data.images) {
+    image.encoded = {};
+    image.mapping.reset();
+    image.owned_bytes.reset();
+  }
+}
+
+auto AssetRegistry::TakeMeshGeometry(AssetId model, std::uint32_t mesh_index,
+                                     std::vector<Vertex> &vertices,
+                                     std::vector<std::uint32_t> &indices) -> bool {
+  const auto it = models_.find(model.value);
+  if (it == models_.end() || it->second.state != AssetState::kReady
+      || it->second.data == nullptr || mesh_index >= it->second.data->meshes.size()) {
+    return false;
+  }
+  Mesh &mesh = it->second.data->meshes[mesh_index];
+  vertices = std::move(mesh.vertices);
+  indices = std::move(mesh.indices);
+  mesh.vertices.clear();
+  mesh.indices.clear();
   return true;
 }
 

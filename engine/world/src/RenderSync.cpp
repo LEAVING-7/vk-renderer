@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <vector>
 
 #include "core/Log.hpp"
@@ -66,7 +67,7 @@ auto LightForwardFromMatrix(const glm::mat4 &matrix) -> glm::vec3 {
 
 }  // namespace
 
-auto RenderSync::EnsureModelResources(const AssetRegistry &assets, RenderWorld &render_world,
+auto RenderSync::EnsureModelResources(AssetRegistry &assets, RenderWorld &render_world,
                                       AssetId model) -> RenderSync::ModelGpu * {
   if (const auto it = models_.find(model.value); it != models_.end()) {
     return &it->second;
@@ -84,6 +85,7 @@ auto RenderSync::EnsureModelResources(const AssetRegistry &assets, RenderWorld &
       gpu.textures[i] = render_world.CreateTexture(*decoded, data->textures[i].sampler);
     }
   }
+  assets.ReleaseDecodedTextures(model);
   gpu.materials.resize(data->materials.size());
   gpu.material_created.assign(data->materials.size(), false);
   for (std::size_t i = 0; i < data->materials.size(); ++i) {
@@ -97,7 +99,7 @@ auto RenderSync::EnsureModelResources(const AssetRegistry &assets, RenderWorld &
   return &it->second;
 }
 
-auto RenderSync::EnsureMesh(const AssetRegistry &assets, RenderWorld &render_world, AssetId model,
+auto RenderSync::EnsureMesh(AssetRegistry &assets, RenderWorld &render_world, AssetId model,
                             ModelGpu &gpu, std::uint32_t mesh_index) -> MeshHandle {
   if (mesh_index >= gpu.meshes.size()) {
     return {};
@@ -125,9 +127,14 @@ auto RenderSync::EnsureMesh(const AssetRegistry &assets, RenderWorld &render_wor
     desc.excluded_from_fit = source.excluded_from_fit;
     primitives.push_back(desc);
   }
+  std::vector<Vertex> vertices;
+  std::vector<std::uint32_t> indices;
+  if (!assets.TakeMeshGeometry(model, mesh_index, vertices, indices)) {
+    return {};
+  }
   const MeshDesc desc{
-      .vertices = std::span<const Vertex>(mesh.vertices),
-      .indices = std::span<const std::uint32_t>(mesh.indices),
+      .vertices = std::span<const Vertex>(vertices),
+      .indices = std::span<const std::uint32_t>(indices),
       .primitives = std::span<const MeshPrimitiveDesc>(primitives),
   };
   gpu.meshes[mesh_index] = render_world.CreateMesh(desc);

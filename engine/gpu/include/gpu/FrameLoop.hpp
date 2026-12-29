@@ -45,9 +45,12 @@ class FrameLoop final {
   // frame; the swapchain is marked for rebuild); kFailure is fatal.
   auto BeginFrame(const vkw::Device &device, FrameContext &out) -> FrameBeginResult;
 
-  // Submits the recorded command buffer (waiting acquire, signalling present
-  // and the frame timeline value) and presents.
-  auto EndFrame(const vkw::Device &device, const FrameContext &frame) -> FramePresentResult;
+  // Submits the recorded command buffer (waiting acquire and an optional
+  // timeline semaphore such as the uploader) and signals present and the frame
+  // timeline value.
+  auto EndFrame(const vkw::Device &device, const FrameContext &frame,
+                VkSemaphore wait_semaphore = VK_NULL_HANDLE,
+                std::uint64_t wait_value = 0) -> FramePresentResult;
 
   [[nodiscard]]
   auto Recreated() const -> bool {

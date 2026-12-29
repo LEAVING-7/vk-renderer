@@ -57,7 +57,9 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
         continue;
       }
       for (const Mesh &mesh : model->meshes) {
-        vertices += mesh.vertices.size();
+        for (const MeshPrimitive &primitive : mesh.primitives) {
+          vertices += primitive.vertex_count;
+        }
         primitives += mesh.primitives.size();
       }
       materials += model->materials.size();

@@ -119,8 +119,8 @@ struct CullItem {
   std::uint32_t first_index = 0;
   std::uint32_t category = 0;     // DrawCategory
   std::uint32_t local_index = 0;  // position inside category (ordered transparent list)
-  std::uint32_t flags = 0;        // bit0: no bounds (always keep)
-  std::uint32_t pad0 = 0;
+  std::uint32_t flags = 0;        // bit0: no bounds (always keep), bit1: inactive
+  std::int32_t vertex_offset = 0; // mesh vertex offset inside the shared arena
   std::uint32_t pad1 = 0;
   std::uint32_t pad2 = 0;
 };
@@ -133,6 +133,7 @@ static_assert(offsetof(CullItem, first_index) == 52);
 static_assert(offsetof(CullItem, category) == 56);
 static_assert(offsetof(CullItem, local_index) == 60);
 static_assert(offsetof(CullItem, flags) == 64);
+static_assert(offsetof(CullItem, vertex_offset) == 68);
 
 inline constexpr std::uint32_t kCullFlagNoBounds = 1U;
 inline constexpr std::uint32_t kCullFlagInactive = 2U;

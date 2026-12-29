@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "animation/AnimationSystem.hpp"
 #include "asset/AssetRegistry.hpp"
@@ -53,6 +54,40 @@ TEST_CASE("AssetIdNormalizesPathCaseOnWindowsOnly") {
 #endif
   CHECK(original.Valid());
   CHECK(variant.Valid());
+}
+
+TEST_CASE("AssetRegistryReleasesCpuPayloadsAfterHandoff") {
+  AssetRegistry assets;
+  const AssetId cube = assets.LoadModel(CubePath());
+  REQUIRE(assets.State(cube) == AssetState::kReady);
+  const ModelData *model = assets.Model(cube);
+  REQUIRE(model != nullptr);
+  std::size_t mesh_index = 0;
+  while (mesh_index < model->meshes.size() && model->meshes[mesh_index].vertices.empty()) {
+    ++mesh_index;
+  }
+  REQUIRE(mesh_index < model->meshes.size());
+  const std::size_t vertex_count = model->meshes[mesh_index].vertices.size();
+  const std::size_t index_count = model->meshes[mesh_index].indices.size();
+  REQUIRE(vertex_count > 0);
+  REQUIRE(index_count > 0);
+
+  std::vector<Vertex> vertices;
+  std::vector<std::uint32_t> indices;
+  CHECK(assets.TakeMeshGeometry(cube, static_cast<std::uint32_t>(mesh_index), vertices, indices));
+  CHECK(vertices.size() == vertex_count);
+  CHECK(indices.size() == index_count);
+  CHECK(model->meshes[mesh_index].vertices.empty());
+  CHECK(model->meshes[mesh_index].indices.empty());
+  CHECK(!assets.TakeMeshGeometry(cube, 9999U, vertices, indices));
+
+  assets.ReleaseDecodedTextures(cube);
+  CHECK(model->decoded_textures.empty());
+  for (const Image &image : model->images) {
+    CHECK(image.encoded.empty());
+    CHECK(image.mapping == nullptr);
+    CHECK(image.owned_bytes == nullptr);
+  }
 }
 
 TEST_CASE("PausedAnimationLeavesManualEditsAlone") {

@@ -130,8 +130,10 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 2U);
   CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 2U);
   CHECK(draw_list.Items()[0].first_index == 0U);
+  CHECK(draw_list.Items()[0].vertex_offset == 0);
   CHECK(draw_list.Items()[0].index_count == 3U);
   CHECK(draw_list.Items()[1].first_index == 3U);
+  CHECK(draw_list.Items()[1].vertex_offset == 0);
   CHECK(draw_list.Items()[0].active);
   CHECK(draw_list.Items()[0].instance_handle == visible);
   CHECK(draw_list.Items()[2].instance_handle == mirrored);
@@ -152,6 +154,52 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   CHECK(!draw_list.Items()[1].active);
   CHECK(draw_list.Items()[2].active);
   CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 2U);
+}
+
+TEST_CASE("MeshArenaAllocatesDistinctOffsetsWithoutRebasing") {
+  RenderWorld world;
+  std::vector<Vertex> vertices;
+  std::vector<std::uint32_t> indices;
+  std::vector<MeshPrimitiveDesc> primitives;
+  const MeshDesc desc = MakeMeshDesc(vertices, indices, primitives);
+  const MeshHandle first = world.CreateMesh(desc);
+  const MeshHandle second = world.CreateMesh(desc);
+  REQUIRE(first);
+  REQUIRE(second);
+  const RenderWorld::MeshSlot *first_slot = world.Meshes().Get(first);
+  const RenderWorld::MeshSlot *second_slot = world.Meshes().Get(second);
+  REQUIRE(first_slot != nullptr);
+  REQUIRE(second_slot != nullptr);
+  CHECK(first_slot->vertex_offset == 0U);
+  CHECK(first_slot->index_offset == 0U);
+  CHECK(first_slot->primitives[0].first_index == 0U);
+  CHECK(second_slot->vertex_offset == vertices.size());
+  CHECK(second_slot->index_offset == indices.size());
+  CHECK(second_slot->primitives[0].first_index == 0U);
+
+  const InstanceHandle instance = world.AddInstance(InstanceDesc{.mesh = second});
+  REQUIRE(instance);
+  const glm::mat4 view(1.0F);
+  RenderSettings settings;
+  DrawList draw_list;
+  draw_list.Build(world, view, settings, false);
+  REQUIRE(draw_list.ItemCount() == 1U);
+  CHECK(draw_list.Items()[0].first_index == indices.size());
+  CHECK(draw_list.Items()[0].vertex_offset == static_cast<std::int32_t>(vertices.size()));
+
+  // Destroying a mesh returns its arena ranges for reuse without moving the
+  // surviving mesh's offsets.
+  world.DestroyMesh(first, 0);
+  const MeshHandle third = world.CreateMesh(desc);
+  REQUIRE(third);
+  const RenderWorld::MeshSlot *third_slot = world.Meshes().Get(third);
+  REQUIRE(third_slot != nullptr);
+  CHECK(third_slot->vertex_offset == 0U);
+  CHECK(third_slot->index_offset == 0U);
+  const RenderWorld::MeshSlot *still_second = world.Meshes().Get(second);
+  REQUIRE(still_second != nullptr);
+  CHECK(still_second->vertex_offset == vertices.size());
+  CHECK(still_second->index_offset == indices.size());
 }
 
 TEST_CASE("RenderWorldObjectSlotsReuseAfterTimeline") {

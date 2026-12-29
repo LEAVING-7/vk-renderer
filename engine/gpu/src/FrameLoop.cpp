@@ -107,13 +107,25 @@ auto FrameLoop::BeginFrame(const vkw::Device &device, FrameContext &out) -> Fram
   return FrameBeginResult::kOk;
 }
 
-auto FrameLoop::EndFrame(const vkw::Device &device, const FrameContext &frame)
+auto FrameLoop::EndFrame(const vkw::Device &device, const FrameContext &frame,
+                         VkSemaphore wait_semaphore, std::uint64_t wait_value)
     -> FramePresentResult {
-  const VkSemaphoreSubmitInfo wait_info{
+  std::vector<VkSemaphoreSubmitInfo> waits;
+  waits.reserve(2);
+  waits.push_back(VkSemaphoreSubmitInfo{
       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
       .semaphore = swapchain_.AcquireSemaphore(),
       .stageMask = vkw::stage::kColorAttachmentOutput,
-  };
+  });
+  if (wait_semaphore != VK_NULL_HANDLE && wait_value != 0) {
+    waits.push_back(VkSemaphoreSubmitInfo{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+        .semaphore = wait_semaphore,
+        .value = wait_value,
+        .stageMask = vkw::stage::kAllCommands,
+        .deviceIndex = 0,
+    });
+  }
   const VkSemaphoreSubmitInfo render_done_info{
       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
       .semaphore = swapchain_.PresentSemaphore(),
@@ -123,9 +135,8 @@ auto FrameLoop::EndFrame(const vkw::Device &device, const FrameContext &frame)
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
       .commandBuffer = frame.cmd,
   };
-  if (frame_sync_.Submit(frame.slot, frame.timeline_value, device.GraphicsQueue(),
-                         std::span(&wait_info, 1), std::span(&cmd_info, 1),
-                         std::span(&render_done_info, 1))
+  if (frame_sync_.Submit(frame.slot, frame.timeline_value, device.GraphicsQueue(), waits,
+                         std::span(&cmd_info, 1), std::span(&render_done_info, 1))
       != VK_SUCCESS) {
     return FramePresentResult::kFailure;
   }

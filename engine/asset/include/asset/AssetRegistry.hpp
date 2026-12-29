@@ -43,6 +43,16 @@ class AssetRegistry final {
   // missing or still loading.
   auto Unload(AssetId model) -> bool;
 
+  // Releases CPU-side decoded textures and encoded image storage once GPU
+  // uploads have been issued. Safe to call repeatedly.
+  void ReleaseDecodedTextures(AssetId model);
+
+  // Moves a mesh's CPU vertex/index arrays out for GPU upload, leaving the
+  // model's arrays empty. Returns false if the model or mesh does not exist.
+  auto TakeMeshGeometry(AssetId model, std::uint32_t mesh_index,
+                        std::vector<Vertex> &vertices, std::vector<std::uint32_t> &indices)
+      -> bool;
+
   [[nodiscard]]
   auto State(AssetId id) const -> AssetState;
 
@@ -76,7 +86,7 @@ class AssetRegistry final {
     AssetId id{};
     std::string path;
     AssetState state = AssetState::kMissing;
-    std::shared_ptr<const ModelData> data;
+    std::shared_ptr<ModelData> data;
     std::vector<AssetId> mesh_ids;
     std::vector<AssetId> material_ids;
     std::vector<AssetId> texture_ids;
@@ -96,17 +106,17 @@ class AssetRegistry final {
   struct AsyncResult {
     AssetId id{};
     std::string path;
-    std::shared_ptr<const ModelData> data;
+    std::shared_ptr<ModelData> data;
   };
 
   static auto CanonicalPath(const std::string &path) -> std::string;
   static auto MakeModelId(const std::string &canonical_path) -> AssetId;
   static auto DeriveSubAssetId(AssetId model, AssetKind kind, std::uint32_t index) -> AssetId;
   static auto LoadModelDataAndTextures(const std::string &path)
-      -> std::shared_ptr<const ModelData>;
+      -> std::shared_ptr<ModelData>;
 
-  auto PublishModel(AssetId id, const std::string &path,
-                    std::shared_ptr<const ModelData> data) -> void;
+  auto PublishModel(AssetId id, const std::string &path, std::shared_ptr<ModelData> data)
+      -> void;
   void WorkerLoop();
 
   std::unordered_map<std::uint64_t, ModelEntry> models_;

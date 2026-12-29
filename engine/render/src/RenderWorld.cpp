@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 #include "core/Grow.hpp"
@@ -17,6 +18,143 @@
 #include "vkw/DebugUtils.hpp"
 
 namespace vkr {
+
+namespace {
+
+constexpr std::uint64_t kMinArenaBytes = 1024U * 1024U;
+
+auto GrowArenaCapacity(std::uint64_t required) -> std::uint64_t {
+  std::uint64_t capacity = kMinArenaBytes;
+  while (capacity < required) {
+    capacity *= 2U;
+  }
+  return capacity;
+}
+
+}  // namespace
+
+// Shared sampler objects and bindless sampler slots, keyed by sampler
+// parameters. Textures hold a reference; the last release retires the slot.
+struct SamplerCache {
+  struct Key {
+    VkFilter mag_filter = VK_FILTER_LINEAR;
+    VkFilter min_filter = VK_FILTER_LINEAR;
+    VkSamplerMipmapMode mipmap_mode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    VkSamplerAddressMode wrap_s = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    VkSamplerAddressMode wrap_t = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+
+    auto operator==(const Key &) const -> bool = default;
+  };
+
+  struct KeyHash {
+    auto operator()(const Key &key) const noexcept -> std::size_t {
+      std::size_t hash = 0xcbf29ce484222325ULL;
+      const auto mix = [&hash](std::uint64_t value) {
+        hash ^= value;
+        hash *= 0x100000001b3ULL;
+      };
+      mix(static_cast<std::uint64_t>(key.mag_filter));
+      mix(static_cast<std::uint64_t>(key.min_filter));
+      mix(static_cast<std::uint64_t>(key.mipmap_mode));
+      mix(static_cast<std::uint64_t>(key.wrap_s));
+      mix(static_cast<std::uint64_t>(key.wrap_t));
+      return hash;
+    }
+  };
+
+  struct Entry {
+    Key key{};
+    vkw::Sampler sampler;
+    BindlessResources::SamplerHandle handle{};
+    std::uint32_t ref_count = 0;
+  };
+
+  std::unordered_map<Key, std::uint32_t, KeyHash> by_key;
+  std::unordered_map<std::uint32_t, Entry> entries;
+
+  auto Acquire(vkw::Allocator &allocator, BindlessResources &bindless, const Sampler &desc,
+               bool anisotropy_supported, float max_anisotropy)
+      -> BindlessResources::SamplerHandle {
+    const Key key{
+        .mag_filter = desc.mag_filter,
+        .min_filter = desc.min_filter,
+        .mipmap_mode = desc.mipmap_mode,
+        .wrap_s = desc.wrap_s,
+        .wrap_t = desc.wrap_t,
+    };
+    if (const auto existing = by_key.find(key); existing != by_key.end()) {
+      const auto entry_it = entries.find(existing->second);
+      if (entry_it != entries.end()) {
+        ++entry_it->second.ref_count;
+        return entry_it->second.handle;
+      }
+    }
+    const bool linear = desc.mag_filter == VK_FILTER_LINEAR || desc.min_filter == VK_FILTER_LINEAR;
+    const bool use_anisotropy = anisotropy_supported && linear && max_anisotropy > 1.0F;
+    const VkSamplerCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = desc.mag_filter,
+        .minFilter = desc.min_filter,
+        .mipmapMode = desc.mipmap_mode,
+        .addressModeU = desc.wrap_s,
+        .addressModeV = desc.wrap_t,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .mipLodBias = 0.0F,
+        .anisotropyEnable = use_anisotropy ? VK_TRUE : VK_FALSE,
+        .maxAnisotropy = use_anisotropy ? max_anisotropy : 1.0F,
+        .compareEnable = VK_FALSE,
+        .compareOp = VK_COMPARE_OP_ALWAYS,
+        .minLod = 0.0F,
+        .maxLod = VK_LOD_CLAMP_NONE,
+        .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+        .unnormalizedCoordinates = VK_FALSE,
+    };
+    vkw::Sampler sampler = allocator.CreateSampler(info);
+    if (!sampler) {
+      vkr::log::Error("failed to create sampler");
+      return {};
+    }
+    const BindlessResources::SamplerHandle handle = bindless.RegisterSampler(sampler.Handle());
+    if (!handle) {
+      vkr::log::Error("bindless sampler registry full");
+      return {};
+    }
+    const std::uint32_t index = handle.index;
+    Entry entry;
+    entry.key = key;
+    entry.sampler = std::move(sampler);
+    entry.handle = handle;
+    entry.ref_count = 1;
+    entries.emplace(index, std::move(entry));
+    by_key.emplace(key, index);
+    return handle;
+  }
+
+  void Release(BindlessResources &bindless, std::uint32_t index) {
+    const auto it = entries.find(index);
+    if (it == entries.end()) {
+      return;
+    }
+    if (--it->second.ref_count > 0) {
+      return;
+    }
+    const Key key = it->second.key;
+    static_cast<void>(bindless.UnregisterSampler(it->second.handle));
+    it->second.sampler.Reset();
+    by_key.erase(key);
+    entries.erase(it);
+  }
+
+  void Clear(BindlessResources &bindless) {
+    for (auto &[index, entry] : entries) {
+      static_cast<void>(index);
+      static_cast<void>(bindless.UnregisterSampler(entry.handle));
+      entry.sampler.Reset();
+    }
+    entries.clear();
+    by_key.clear();
+  }
+};
 
 auto PackLightData(const LightDesc &desc, GpuLightData &out) -> bool {
   if (desc.type == LightType::kDirectional) {
@@ -73,16 +211,32 @@ auto LoadMipZero(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uplo
 
 RenderWorld::~RenderWorld() { Shutdown(); }
 
-auto RenderWorld::RegisterTexture(BindlessResources &bindless, GpuTexture &texture) -> bool {
+auto RenderWorld::RegisterTexture(BindlessResources &bindless, GpuTexture &texture,
+                                  const Sampler &sampler) -> bool {
   if (!texture.valid) {
     return true;
   }
+  if (!sampler_cache_) {
+    sampler_cache_ = std::make_shared<SamplerCache>();
+  }
   texture.bindless_image = bindless.RegisterSampled(texture.view.Handle());
-  texture.bindless_sampler = bindless.RegisterSampler(texture.sampler.Handle());
-  return static_cast<bool>(texture.bindless_image) && static_cast<bool>(texture.bindless_sampler);
+  texture.bindless_sampler = sampler_cache_->Acquire(
+      context_->Allocator(), bindless, sampler, sampler_anisotropy_supported_, max_anisotropy_);
+  if (!texture.bindless_image || !texture.bindless_sampler) {
+    if (texture.bindless_image) {
+      static_cast<void>(bindless.UnregisterSampled(texture.bindless_image));
+      texture.bindless_image = {};
+    }
+    if (texture.bindless_sampler) {
+      sampler_cache_->Release(bindless, texture.bindless_sampler.index);
+      texture.bindless_sampler = {};
+    }
+    return false;
+  }
+  return true;
 }
 
-auto RenderWorld::UploadTexture(const TextureData &data, const Sampler &sampler) -> GpuTexture {
+auto RenderWorld::UploadTexture(const TextureData &data) -> GpuTexture {
   const vkw::Device &device = context_->Device();
   vkw::Allocator &allocator = context_->Allocator();
   vkw::Uploader &uploader = context_->Uploader();
@@ -105,27 +259,8 @@ auto RenderWorld::UploadTexture(const TextureData &data, const Sampler &sampler)
   }
   out.view = allocator.CreateImageView(vkw::MakeImageViewCreateInfo2D(
       out.image.Handle(), data.format, VK_IMAGE_ASPECT_COLOR_BIT, total_mips));
-  const VkSamplerCreateInfo sampler_info{
-      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-      .magFilter = sampler.mag_filter,
-      .minFilter = sampler.min_filter,
-      .mipmapMode = sampler.mipmap_mode,
-      .addressModeU = sampler.wrap_s,
-      .addressModeV = sampler.wrap_t,
-      .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-      .mipLodBias = 0.0F,
-      .anisotropyEnable = VK_FALSE,
-      .maxAnisotropy = 1.0F,
-      .compareEnable = VK_FALSE,
-      .compareOp = VK_COMPARE_OP_ALWAYS,
-      .minLod = 0.0F,
-      .maxLod = static_cast<float>(total_mips),
-      .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
-      .unnormalizedCoordinates = VK_FALSE,
-  };
-  out.sampler = allocator.CreateSampler(sampler_info);
-  if (!out.view || !out.sampler) {
-    vkr::log::Error("failed to create texture view/sampler");
+  if (!out.view) {
+    vkr::log::Error("failed to create texture view");
     return out;
   }
 
@@ -200,6 +335,17 @@ auto RenderWorld::UploadTexture(const TextureData &data, const Sampler &sampler)
 auto RenderWorld::Init(GpuContext &context) -> bool {
   Shutdown();
   context_ = &context;
+  const VkPhysicalDeviceFeatures features =
+      [&context]() {
+        VkPhysicalDeviceFeatures out{};
+        context.Device().Inst()->vkGetPhysicalDeviceFeatures(context.Device().PhysicalDevice(),
+                                                             &out);
+        return out;
+      }();
+  const float limit = std::min(16.0F, context.Device().Properties().limits.maxSamplerAnisotropy);
+  sampler_anisotropy_supported_ = features.samplerAnisotropy == VK_TRUE && limit > 1.0F;
+  max_anisotropy_ = limit > 0.0F ? limit : 1.0F;
+  sampler_cache_ = std::make_shared<SamplerCache>();
   auto make_dummy = [this](VkFormat format, std::array<std::byte, 4> texel) {
     TextureData data;
     data.format = format;
@@ -208,7 +354,7 @@ auto RenderWorld::Init(GpuContext &context) -> bool {
     data.srgb = format == VK_FORMAT_R8G8B8A8_SRGB;
     data.owned_pixels.assign(texel.begin(), texel.end());
     data.levels.push_back(std::span<const std::byte>(data.owned_pixels));
-    return UploadTexture(data, Sampler{});
+    return UploadTexture(data);
   };
   dummy_srgb_ = make_dummy(VK_FORMAT_R8G8B8A8_SRGB,
                            {std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}});
@@ -220,7 +366,7 @@ auto RenderWorld::Init(GpuContext &context) -> bool {
                              {std::byte{128}, std::byte{128}, std::byte{255}, std::byte{255}});
   BindlessResources &bindless = context.Bindless();
   for (GpuTexture *dummy : {&dummy_srgb_, &dummy_linear_, &dummy_black_, &dummy_normal_}) {
-    if (!RegisterTexture(bindless, *dummy)) {
+    if (!RegisterTexture(bindless, *dummy, Sampler{})) {
       vkr::log::Error("bindless registry full while registering dummy textures");
       Shutdown();
       return false;
@@ -246,11 +392,11 @@ auto RenderWorld::CreateTexture(const TextureData &data, const Sampler &sampler)
   if (context_ == nullptr) {
     return {};
   }
-  GpuTexture gpu = UploadTexture(data, sampler);
+  GpuTexture gpu = UploadTexture(data);
   if (!gpu.valid) {
     return {};
   }
-  if (!RegisterTexture(context_->Bindless(), gpu)) {
+  if (!RegisterTexture(context_->Bindless(), gpu, sampler)) {
     vkr::log::Error("bindless registry full while registering texture");
     return {};
   }
@@ -266,17 +412,21 @@ void RenderWorld::DestroyTexture(TextureHandle handle, std::uint64_t retire_time
     return;
   }
   BindlessResources *bindless = &context_->Bindless();
-  context_->Deletion().Defer(retire_timeline_value, [texture, bindless]() {
-    if (texture->bindless_image) {
-      static_cast<void>(bindless->UnregisterSampled(texture->bindless_image));
-      texture->bindless_image = {};
-    }
-    if (texture->bindless_sampler) {
-      static_cast<void>(bindless->UnregisterSampler(texture->bindless_sampler));
-      texture->bindless_sampler = {};
-    }
-    *texture = GpuTexture{};
-  });
+  std::shared_ptr<SamplerCache> cache = sampler_cache_;
+  context_->Deletion().Defer(
+      retire_timeline_value, [texture, bindless, cache = std::move(cache)]() {
+        if (texture->bindless_image) {
+          static_cast<void>(bindless->UnregisterSampled(texture->bindless_image));
+          texture->bindless_image = {};
+        }
+        if (texture->bindless_sampler) {
+          if (cache) {
+            cache->Release(*bindless, texture->bindless_sampler.index);
+          }
+          texture->bindless_sampler = {};
+        }
+        *texture = GpuTexture{};
+      });
 }
 
 auto RenderWorld::MaterialTableIndex(MaterialHandle handle) const -> std::uint32_t {
@@ -368,8 +518,6 @@ void RenderWorld::DestroyMaterial(MaterialHandle handle, std::uint64_t retire_ti
 
 auto RenderWorld::CreateMesh(const MeshDesc &desc) -> MeshHandle {
   MeshSlot slot;
-  slot.vertices.assign(desc.vertices.begin(), desc.vertices.end());
-  slot.indices.assign(desc.indices.begin(), desc.indices.end());
   slot.primitives.reserve(desc.primitives.size());
   glm::vec3 bounds_min(std::numeric_limits<float>::max());
   glm::vec3 bounds_max(std::numeric_limits<float>::lowest());
@@ -392,8 +540,8 @@ auto RenderWorld::CreateMesh(const MeshDesc &desc) -> MeshHandle {
     }
     slot.primitives.push_back(out);
   }
-  if (!has_bounds && !slot.vertices.empty()) {
-    for (const Vertex &vertex : slot.vertices) {
+  if (!has_bounds && !desc.vertices.empty()) {
+    for (const Vertex &vertex : desc.vertices) {
       bounds_min = glm::min(bounds_min, glm::vec3(vertex.position[0], vertex.position[1],
                                                   vertex.position[2]));
       bounds_max = glm::max(bounds_max, glm::vec3(vertex.position[0], vertex.position[1],
@@ -410,16 +558,306 @@ auto RenderWorld::CreateMesh(const MeshDesc &desc) -> MeshHandle {
     slot.bounds_max[2] = bounds_max.z;
     slot.has_bounds = true;
   }
-  arena_dirty_ = true;
-  return meshes_.Create(std::move(slot));
+
+  const bool has_geometry = !desc.vertices.empty() || !desc.indices.empty();
+  if (!desc.vertices.empty()) {
+    slot.vertex_alloc = vertex_allocator_.Allocate(
+        static_cast<std::uint64_t>(desc.vertices.size()) * sizeof(Vertex));
+    slot.vertex_offset =
+        static_cast<std::uint32_t>(slot.vertex_alloc.offset / sizeof(Vertex));
+    slot.pending_vertices.assign(desc.vertices.begin(), desc.vertices.end());
+  }
+  if (!desc.indices.empty()) {
+    slot.index_alloc = index_allocator_.Allocate(
+        static_cast<std::uint64_t>(desc.indices.size()) * sizeof(std::uint32_t));
+    slot.index_offset =
+        static_cast<std::uint32_t>(slot.index_alloc.offset / sizeof(std::uint32_t));
+    slot.pending_indices.assign(desc.indices.begin(), desc.indices.end());
+  }
+  // Without a GPU context (CPU-only tests) meshes are considered local and
+  // ready immediately; no upload staging is needed.
+  slot.uploaded = context_ == nullptr || !has_geometry;
+  if (slot.uploaded) {
+    std::vector<Vertex>().swap(slot.pending_vertices);
+    std::vector<std::uint32_t>().swap(slot.pending_indices);
+  }
+  const MeshHandle handle = meshes_.Create(std::move(slot));
+  if (!meshes_.Get(handle)->uploaded) {
+    pending_mesh_uploads_.push_back(handle);
+  }
+  return handle;
 }
 
-void RenderWorld::DestroyMesh(MeshHandle handle, std::uint64_t /*retire_timeline_value*/) {
+void RenderWorld::DestroyMesh(MeshHandle handle, std::uint64_t retire_timeline_value) {
   MeshSlot slot;
   if (!meshes_.Take(handle, slot)) {
     return;
   }
-  arena_dirty_ = true;
+  if (context_ == nullptr || retire_timeline_value == 0) {
+    FreeMeshRanges(slot.vertex_alloc, slot.index_alloc);
+    ReleaseEmptyArena(retire_timeline_value);
+    return;
+  }
+  pending_mesh_frees_.push_back(PendingMeshFree{
+      .timeline_value = retire_timeline_value,
+      .vertex_alloc = slot.vertex_alloc,
+      .index_alloc = slot.index_alloc,
+  });
+}
+
+void RenderWorld::FreeMeshRanges(const RangeAllocator::Range &vertex_range,
+                                 const RangeAllocator::Range &index_range) {
+  if (vertex_range.Valid()) {
+    vertex_allocator_.Free(vertex_range);
+  }
+  if (index_range.Valid()) {
+    index_allocator_.Free(index_range);
+  }
+}
+
+void RenderWorld::ReleaseEmptyArena(std::uint64_t retire_timeline_value) {
+  if (!vertex_allocator_.Empty() || !index_allocator_.Empty()) {
+    return;
+  }
+  if (context_ != nullptr && (vertex_buffer_ || index_buffer_)) {
+    if (retire_timeline_value == 0) {
+      vertex_buffer_.Reset();
+      index_buffer_.Reset();
+    } else {
+      auto retired = std::make_shared<std::pair<vkw::Buffer, vkw::Buffer>>(
+          std::make_pair(std::move(vertex_buffer_), std::move(index_buffer_)));
+      vertex_buffer_.Reset();
+      index_buffer_.Reset();
+      context_->Deletion().Defer(retire_timeline_value, [retired]() {});
+    }
+  }
+  vertex_capacity_bytes_ = 0;
+  index_capacity_bytes_ = 0;
+  vertex_allocator_.Reset();
+  index_allocator_.Reset();
+}
+
+auto RenderWorld::EnsureUploadStaging(std::uint32_t slot) -> bool {
+  if (slot >= kFrameSlots) {
+    return false;
+  }
+  if (upload_staging_[slot]) {
+    return true;
+  }
+  if (context_ == nullptr) {
+    return false;
+  }
+  upload_staging_[slot] = context_->Allocator().CreateBuffer(
+      HostBufferDesc(static_cast<VkDeviceSize>(kDefaultMeshUploadBudget),
+                     VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT));
+  if (!upload_staging_[slot] || upload_staging_[slot].Mapped() == nullptr) {
+    vkr::log::Error("failed to create mesh upload staging buffer");
+    upload_staging_[slot].Reset();
+    return false;
+  }
+  return true;
+}
+
+auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd,
+                                     std::uint64_t retire_timeline_value,
+                                     bool &vertex_growth_copied,
+                                     bool &index_growth_copied) -> bool {
+  vertex_growth_copied = false;
+  index_growth_copied = false;
+  if (context_ == nullptr) {
+    return true;
+  }
+  vkw::Device &device = context_->Device();
+  vkw::Allocator &allocator = context_->Allocator();
+  const auto grow = [&](vkw::Buffer &buffer, std::uint64_t &capacity, std::uint64_t required,
+                        VkBufferUsageFlags2 usage, const char *name, bool &copied) -> bool {
+    copied = false;
+    if (required == 0 || (buffer && required <= capacity)) {
+      return true;
+    }
+    const std::uint64_t new_capacity = GrowArenaCapacity(required);
+    vkw::Buffer fresh = allocator.CreateBuffer(vkw::BufferDesc{
+        .size = new_capacity,
+        .usage = usage,
+        .memory_usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+    });
+    if (!fresh) {
+      vkr::log::Error("failed to allocate mesh arena buffer '{}' ({} bytes)", name,
+                      new_capacity);
+      return false;
+    }
+    vkw::SetObjectName(device, fresh.Handle(), name);
+    if (buffer) {
+      vkw::CmdBufferBarrier(device, cmd, buffer.Handle(), vkw::stage::kVertexInput,
+                            vkw::access::kVertexAttributeRead | vkw::access::kIndexRead,
+                            vkw::stage::kTransfer, vkw::access::kTransferRead);
+      vkw::CmdCopyBuffer(device, cmd, buffer.Handle(), fresh.Handle(), buffer.Size());
+      vkw::CmdBufferBarrier(device, cmd, fresh.Handle(), vkw::stage::kTransfer,
+                            vkw::access::kTransferWrite, vkw::stage::kTransfer,
+                            vkw::access::kTransferWrite);
+      copied = true;
+      auto retired = std::make_shared<vkw::Buffer>(std::move(buffer));
+      if (retire_timeline_value == 0) {
+        retired->Reset();
+      } else {
+        context_->Deletion().Defer(retire_timeline_value, [retired]() {});
+      }
+    }
+    buffer = std::move(fresh);
+    capacity = new_capacity;
+    return true;
+  };
+  if (!grow(vertex_buffer_, vertex_capacity_bytes_, vertex_allocator_.HighWater(),
+            VK_BUFFER_USAGE_2_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT |
+                VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
+            "world.vertices", vertex_growth_copied)) {
+    return false;
+  }
+  return grow(index_buffer_, index_capacity_bytes_, index_allocator_.HighWater(),
+              VK_BUFFER_USAGE_2_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT |
+                  VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
+              "world.indices", index_growth_copied);
+}
+
+auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
+                                std::uint64_t retire_timeline_value,
+                                std::size_t budget_bytes) -> bool {
+  if (context_ == nullptr) {
+    return true;
+  }
+  if (slot >= kFrameSlots) {
+    return false;
+  }
+  while (!pending_mesh_uploads_.empty()) {
+    const MeshSlot *pending = meshes_.Get(pending_mesh_uploads_.front());
+    if (pending == nullptr || pending->uploaded) {
+      pending_mesh_uploads_.pop_front();
+    } else {
+      break;
+    }
+  }
+  if (pending_mesh_uploads_.empty() || budget_bytes == 0) {
+    return true;
+  }
+  if (!EnsureUploadStaging(slot)) {
+    return false;
+  }
+  const bool vertex_had_buffer = static_cast<bool>(vertex_buffer_);
+  const bool index_had_buffer = static_cast<bool>(index_buffer_);
+  bool vertex_growth_copied = false;
+  bool index_growth_copied = false;
+  if (!EnsureArenaBuffers(cmd, retire_timeline_value, vertex_growth_copied,
+                          index_growth_copied)) {
+    return false;
+  }
+  vkw::Device &device = context_->Device();
+  vkw::Buffer &staging = upload_staging_[slot];
+  const std::size_t budget_cap =
+      std::min({budget_bytes, kDefaultMeshUploadBudget, static_cast<std::size_t>(staging.Size())});
+  if (budget_cap == 0) {
+    return true;
+  }
+  auto *mapped = static_cast<std::byte *>(staging.Mapped());
+  if (mapped == nullptr) {
+    return false;
+  }
+
+  // Order this frame's transfer writes after the previous frame's vertex/index
+  // reads. A buffer grown via GPU copy already received a transfer barrier.
+  if (vertex_had_buffer && !vertex_growth_copied) {
+    vkw::CmdBufferBarrier(device, cmd, vertex_buffer_.Handle(), vkw::stage::kVertexInput,
+                          vkw::access::kVertexAttributeRead, vkw::stage::kTransfer,
+                          vkw::access::kTransferWrite);
+  }
+  if (index_had_buffer && !index_growth_copied) {
+    vkw::CmdBufferBarrier(device, cmd, index_buffer_.Handle(), vkw::stage::kVertexInput,
+                          vkw::access::kIndexRead, vkw::stage::kTransfer,
+                          vkw::access::kTransferWrite);
+  }
+
+  std::size_t budget_remaining = budget_cap;
+  std::size_t staging_offset = 0;
+  bool vertex_transfer_written = vertex_growth_copied;
+  bool index_transfer_written = index_growth_copied;
+  while (!pending_mesh_uploads_.empty() && budget_remaining > 0) {
+    const MeshHandle handle = pending_mesh_uploads_.front();
+    MeshSlot *mesh = meshes_.Get(handle);
+    if (mesh == nullptr || mesh->uploaded) {
+      pending_mesh_uploads_.pop_front();
+      continue;
+    }
+    bool made_progress = false;
+    const std::size_t vertex_total = mesh->pending_vertices.size();
+    if (mesh->uploaded_vertices < vertex_total) {
+      const std::size_t remaining = vertex_total - mesh->uploaded_vertices;
+      const std::size_t count =
+          std::min(budget_remaining / sizeof(Vertex), remaining);
+      if (count > 0) {
+        const std::size_t bytes = count * sizeof(Vertex);
+        std::memcpy(mapped + staging_offset,
+                    mesh->pending_vertices.data() + mesh->uploaded_vertices, bytes);
+        const VkDeviceSize dst_offset =
+            mesh->vertex_alloc.offset +
+            static_cast<VkDeviceSize>(mesh->uploaded_vertices) * sizeof(Vertex);
+        vkw::CmdCopyBuffer(device, cmd, staging.Handle(), vertex_buffer_.Handle(),
+                           static_cast<VkDeviceSize>(bytes),
+                           static_cast<VkDeviceSize>(staging_offset), dst_offset);
+        staging_offset += bytes;
+        budget_remaining -= bytes;
+        mesh->uploaded_vertices += static_cast<std::uint32_t>(count);
+        vertex_transfer_written = true;
+        made_progress = true;
+      }
+    }
+    const std::size_t index_total = mesh->pending_indices.size();
+    if (mesh->uploaded_indices < index_total) {
+      const std::size_t remaining = index_total - mesh->uploaded_indices;
+      const std::size_t count =
+          std::min(budget_remaining / sizeof(std::uint32_t), remaining);
+      if (count > 0) {
+        const std::size_t bytes = count * sizeof(std::uint32_t);
+        std::memcpy(mapped + staging_offset,
+                    mesh->pending_indices.data() + mesh->uploaded_indices, bytes);
+        const VkDeviceSize dst_offset =
+            mesh->index_alloc.offset +
+            static_cast<VkDeviceSize>(mesh->uploaded_indices) * sizeof(std::uint32_t);
+        vkw::CmdCopyBuffer(device, cmd, staging.Handle(), index_buffer_.Handle(),
+                           static_cast<VkDeviceSize>(bytes),
+                           static_cast<VkDeviceSize>(staging_offset), dst_offset);
+        staging_offset += bytes;
+        budget_remaining -= bytes;
+        mesh->uploaded_indices += static_cast<std::uint32_t>(count);
+        index_transfer_written = true;
+        made_progress = true;
+      }
+    }
+    if (mesh->uploaded_vertices == vertex_total && mesh->uploaded_indices == index_total) {
+      std::vector<Vertex>().swap(mesh->pending_vertices);
+      std::vector<std::uint32_t>().swap(mesh->pending_indices);
+      mesh->uploaded = true;
+      pending_mesh_uploads_.pop_front();
+      continue;
+    }
+    if (!made_progress || budget_remaining < sizeof(std::uint32_t)) {
+      break;
+    }
+  }
+  if (staging_offset > 0
+      && !staging.Flush(0, static_cast<VkDeviceSize>(staging_offset))) {
+    vkr::log::Error("failed to flush mesh upload staging buffer");
+    return false;
+  }
+  if (vertex_transfer_written) {
+    vkw::CmdBufferBarrier(device, cmd, vertex_buffer_.Handle(), vkw::stage::kTransfer,
+                          vkw::access::kTransferWrite, vkw::stage::kVertexInput,
+                          vkw::access::kVertexAttributeRead);
+  }
+  if (index_transfer_written) {
+    vkw::CmdBufferBarrier(device, cmd, index_buffer_.Handle(), vkw::stage::kTransfer,
+                          vkw::access::kTransferWrite, vkw::stage::kVertexInput,
+                          vkw::access::kIndexRead);
+  }
+  return true;
 }
 
 auto RenderWorld::AllocateObjectSlot() -> std::uint32_t {
@@ -502,7 +940,8 @@ void RenderWorld::Remove(InstanceHandle handle, std::uint64_t retire_timeline_va
       PendingSlotFree{.timeline_value = retire_timeline_value, .slots = std::move(slot.object_slots)});
 }
 
-void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value) {
+void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value,
+                                 std::uint64_t retire_timeline_value) {
   for (std::size_t i = 0; i < pending_slot_frees_.size();) {
     if (pending_slot_frees_[i].timeline_value <= completed_timeline_value) {
       std::vector<std::uint32_t> slots = std::move(pending_slot_frees_[i].slots);
@@ -510,6 +949,37 @@ void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value) {
       ReleaseObjectSlotsNow(std::move(slots));
     } else {
       ++i;
+    }
+  }
+  for (std::size_t i = 0; i < pending_mesh_frees_.size();) {
+    if (pending_mesh_frees_[i].timeline_value <= completed_timeline_value) {
+      const PendingMeshFree pending = pending_mesh_frees_[i];
+      pending_mesh_frees_.erase(pending_mesh_frees_.begin() + static_cast<std::ptrdiff_t>(i));
+      FreeMeshRanges(pending.vertex_alloc, pending.index_alloc);
+    } else {
+      ++i;
+    }
+  }
+  ReleaseEmptyArena(retire_timeline_value);
+  if (context_ != nullptr) {
+    vkw::Uploader &uploader = context_->Uploader();
+    const vkw::Device &device = context_->Device();
+    std::uint64_t upload_completed = 0;
+    if (uploader.Timeline() != VK_NULL_HANDLE
+        && device->vkGetSemaphoreCounterValue(device.Handle(), uploader.Timeline(),
+                                               &upload_completed)
+               == VK_SUCCESS) {
+      for (std::size_t i = 0; i < pending_texture_staging_.size();) {
+        if (pending_texture_staging_[i].timeline_value <= upload_completed) {
+          pending_texture_staging_.erase(pending_texture_staging_.begin()
+                                         + static_cast<std::ptrdiff_t>(i));
+        } else {
+          ++i;
+        }
+      }
+      if (upload_completed > 0) {
+        static_cast<void>(uploader.Wait(upload_completed));
+      }
     }
   }
 }
@@ -568,67 +1038,28 @@ auto RenderWorld::UploadLights(std::uint32_t slot) -> bool {
   return light_buffers_[slot].Write(std::span<const GpuLightData>(packed.data(), count));
 }
 
-auto RenderWorld::Commit(std::uint64_t retire_timeline_value) -> bool {
+auto RenderWorld::Commit(std::uint64_t /*retire_timeline_value*/) -> bool {
   if (context_ == nullptr) {
     return false;
   }
-  vkw::Device &device = context_->Device();
-  vkw::Allocator &allocator = context_->Allocator();
+  if (!pending_uploads_) {
+    return true;
+  }
   vkw::Uploader &uploader = context_->Uploader();
-  bool need_flush = pending_uploads_;
-  if (arena_dirty_) {
-    std::vector<Vertex> vertices;
-    std::vector<std::uint32_t> indices;
-    for (auto &slot : meshes_.Slots()) {
-      if (!slot.alive) {
-        continue;
-      }
-      MeshSlot &mesh = slot.value;
-      mesh.vertex_offset = static_cast<std::uint32_t>(vertices.size());
-      mesh.index_offset = static_cast<std::uint32_t>(indices.size());
-      vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
-      const std::uint32_t base_vertex = mesh.vertex_offset;
-      for (const std::uint32_t index : mesh.indices) {
-        indices.push_back(index + base_vertex);
-      }
-    }
-
-    auto retired_vertex = std::make_shared<vkw::Buffer>(std::move(vertex_buffer_));
-    auto retired_index = std::make_shared<vkw::Buffer>(std::move(index_buffer_));
-    vertex_buffer_.Reset();
-    index_buffer_.Reset();
-    if (!vertices.empty() && !indices.empty()) {
-      vkw::Buffer new_vertex = uploader.UploadBuffer(
-          allocator, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          std::as_bytes(std::span(vertices)));
-      vkw::Buffer new_index = uploader.UploadBuffer(
-          allocator, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          std::as_bytes(std::span(indices)));
-      if (!new_vertex || !new_index) {
-        vkr::log::Error("failed to upload mesh arena vertex/index buffers");
-        return false;
-      }
-      vertex_buffer_ = std::move(new_vertex);
-      index_buffer_ = std::move(new_index);
-      vkw::SetObjectName(device, vertex_buffer_.Handle(), "world.vertices");
-      vkw::SetObjectName(device, index_buffer_.Handle(), "world.indices");
-      need_flush = true;
-    }
-    if (static_cast<bool>(*retired_vertex) || static_cast<bool>(*retired_index)) {
-      context_->Deletion().Defer(retire_timeline_value,
-                                 [retired_vertex, retired_index]() {});
-    }
-    arena_dirty_ = false;
+  std::uint64_t value = 0;
+  if (uploader.Flush(value) != VK_SUCCESS) {
+    vkr::log::Error("failed to flush RenderWorld uploads");
+    return false;
   }
-  if (need_flush) {
-    std::uint64_t value = 0;
-    if (uploader.Flush(value) != VK_SUCCESS || uploader.Wait(value) != VK_SUCCESS) {
-      vkr::log::Error("failed to flush RenderWorld uploads");
-      return false;
-    }
+  if (!pending_staging_.empty()) {
+    pending_texture_staging_.push_back(PendingTextureStaging{
+        .timeline_value = value,
+        .staging = std::move(pending_staging_),
+    });
     pending_staging_.clear();
-    pending_uploads_ = false;
   }
+  texture_upload_value_ = value;
+  pending_uploads_ = false;
   return true;
 }
 
@@ -723,7 +1154,7 @@ auto RenderWorld::ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max,
     }
     const InstanceSlot &instance = instance_entry.value;
     const MeshSlot *mesh = meshes_.Get(instance.mesh);
-    if (mesh == nullptr) {
+    if (mesh == nullptr || !mesh->uploaded) {
       continue;
     }
     for (const GpuMeshPrimitive &primitive : mesh->primitives) {
@@ -748,13 +1179,15 @@ auto RenderWorld::ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max,
 void RenderWorld::Shutdown() {
   if (context_ != nullptr) {
     BindlessResources &bindless = context_->Bindless();
-    auto unregister = [&bindless](GpuTexture &texture) {
+    auto unregister = [&bindless, this](GpuTexture &texture) {
       if (texture.bindless_image) {
         static_cast<void>(bindless.UnregisterSampled(texture.bindless_image));
         texture.bindless_image = {};
       }
       if (texture.bindless_sampler) {
-        static_cast<void>(bindless.UnregisterSampler(texture.bindless_sampler));
+        if (sampler_cache_) {
+          sampler_cache_->Release(bindless, texture.bindless_sampler.index);
+        }
         texture.bindless_sampler = {};
       }
       texture = GpuTexture{};
@@ -767,20 +1200,39 @@ void RenderWorld::Shutdown() {
     for (GpuTexture *dummy : {&dummy_srgb_, &dummy_linear_, &dummy_black_, &dummy_normal_}) {
       unregister(*dummy);
     }
+    if (sampler_cache_) {
+      sampler_cache_->Clear(bindless);
+      sampler_cache_.reset();
+    }
     for (auto &slot : materials_.Slots()) {
       if (slot.alive) {
         context_->Materials().Release(slot.value.table_index, 1);
       }
     }
+  } else {
+    sampler_cache_.reset();
   }
+  sampler_anisotropy_supported_ = false;
+  max_anisotropy_ = 1.0F;
   textures_.Clear();
   materials_.Clear();
   meshes_.Clear();
   instances_.Clear();
   lights_.Clear();
   pending_staging_.clear();
+  pending_texture_staging_.clear();
+  texture_upload_value_ = 0;
+  pending_mesh_uploads_.clear();
+  pending_mesh_frees_.clear();
+  for (vkw::Buffer &buffer : upload_staging_) {
+    buffer.Reset();
+  }
   vertex_buffer_.Reset();
   index_buffer_.Reset();
+  vertex_allocator_.Reset();
+  index_allocator_.Reset();
+  vertex_capacity_bytes_ = 0;
+  index_capacity_bytes_ = 0;
   for (vkw::Buffer &buffer : object_buffers_.instances) {
     buffer.Reset();
   }
@@ -799,7 +1251,6 @@ void RenderWorld::Shutdown() {
   }
   local_light_count_ = 0;
   warned_light_overflow_ = false;
-  arena_dirty_ = false;
   pending_uploads_ = false;
   context_ = nullptr;
 }

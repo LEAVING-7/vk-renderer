@@ -51,9 +51,9 @@ class RenderSync final {
     AssetId material_override{};
   };
 
-  auto EnsureModelResources(const AssetRegistry &assets, RenderWorld &render_world,
-                            AssetId model) -> ModelGpu *;
-  auto EnsureMesh(const AssetRegistry &assets, RenderWorld &render_world, AssetId model,
+  auto EnsureModelResources(AssetRegistry &assets, RenderWorld &render_world, AssetId model)
+      -> ModelGpu *;
+  auto EnsureMesh(AssetRegistry &assets, RenderWorld &render_world, AssetId model,
                   ModelGpu &gpu, std::uint32_t mesh_index) -> MeshHandle;
   auto EnsureMaterial(AssetRegistry &assets, RenderWorld &render_world, AssetId material_id)
       -> MaterialHandle;

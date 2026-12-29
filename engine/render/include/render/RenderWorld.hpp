@@ -1,16 +1,19 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <span>
 #include <vector>
 
 #include "asset/ModelData.hpp"
 #include "asset/TextureLoader.hpp"
-#include "gpu/GpuCommon.hpp"
 #include "core/Handle.hpp"
+#include "core/RangeAllocator.hpp"
 #include "gpu/BindlessResources.hpp"
 #include "gpu/DeletionQueue.hpp"
+#include "gpu/GpuCommon.hpp"
 #include "gpu/MaterialTable.hpp"
 #include "render/ShaderLayout.hpp"
 #include "vkw/Allocator.hpp"
@@ -23,12 +26,13 @@
 namespace vkr {
 
 class GpuContext;
+struct SamplerCache;
 
-// Uploaded texture (image + view + sampler) plus its bindless handles.
+// Uploaded texture (image + view) plus its bindless handles. Sampler objects
+// are shared through RenderWorld's sampler cache keyed by sampler parameters.
 struct GpuTexture {
   vkw::Image image;
   vkw::ImageView view;
-  vkw::Sampler sampler;
   bool valid = false;
   BindlessResources::SampledHandle bindless_image{};
   BindlessResources::SamplerHandle bindless_sampler{};
@@ -130,11 +134,12 @@ struct LightDesc {
 // false for directional lights and for lights with zero intensity or range.
 auto PackLightData(const LightDesc &desc, GpuLightData &out) -> bool;
 
-// Renderer-side scene: owns uploaded meshes (combined vertex/index arena),
-// textures, per-material global table entries, instances, lights, and the
-// persistent object/visibility buffers consumed by GPU culling. It knows
-// nothing about ECS entities or the asset registry; RenderSync translates
-// world state into the handle-based API below.
+// Renderer-side scene: owns uploaded textures (shared sampler cache),
+// per-material global table entries, instances, lights, the persistent
+// object/visibility buffers consumed by GPU culling, and a single shared
+// vertex/index arena managed by RangeAllocator with budgeted frame uploads.
+// It knows nothing about ECS entities or the asset registry; RenderSync
+// translates world state into the handle-based API below.
 class RenderWorld final {
  public:
   static constexpr std::uint32_t kFrameSlots = 2;
@@ -190,12 +195,36 @@ class RenderWorld final {
   // flushes host writes. Call after the slot's previous submission retired.
   auto UploadLights(std::uint32_t slot) -> bool;
 
-  // Uploads any pending mesh arena rebuilds / texture uploads and flushes the
-  // uploader. Call once before recording a frame.
+  // Flushes pending texture uploads without waiting; the renderer's frame
+  // submission waits on the uploader timeline (TextureUploadValue()) so no
+  // CPU stall occurs. Mesh geometry is uploaded incrementally through
+  // RecordUploads during a frame.
   auto Commit(std::uint64_t retire_timeline_value) -> bool;
 
-  // Reclaims object-slot reuse batches whose timeline value completed.
-  void CollectGarbage(std::uint64_t completed_timeline_value);
+  // Uploader timeline value of the most recent flushed texture batch. Pass to
+  // the frame submission as a wait semaphore when non-zero.
+  [[nodiscard]]
+  auto TextureUploadValue() const -> std::uint64_t {
+    return texture_upload_value_;
+  }
+
+  // Per-frame mesh upload budget for the shared staging buffer (bytes).
+  static constexpr std::size_t kDefaultMeshUploadBudget = 6U * 1024U * 1024U;
+
+  // Records budgeted staging -> arena copies for pending meshes into `cmd`.
+  // Must be called after the frame command buffer begins recording and before
+  // any pass binds VertexBuffer()/IndexBuffer(). Returns false on allocation
+  // or upload failure. `retire_timeline_value` is the current frame's timeline
+  // value, used to defer destruction of replaced arena buffers.
+  auto RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
+                     std::uint64_t retire_timeline_value,
+                     std::size_t budget_bytes = kDefaultMeshUploadBudget) -> bool;
+
+  // Reclaims object-slot reuse batches, freed mesh ranges and empty arena
+  // buffers whose timeline value completed. `retire_timeline_value` is the
+  // latest submitted frame timeline value used for deferred buffer release.
+  void CollectGarbage(std::uint64_t completed_timeline_value,
+                      std::uint64_t retire_timeline_value = 0);
 
   // --- Per-frame GPU buffers ---------------------------------------------
   auto EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator &allocator,
@@ -258,11 +287,17 @@ class RenderWorld final {
   };
 
   struct MeshSlot {
-    std::vector<Vertex> vertices;
-    std::vector<std::uint32_t> indices;
     std::vector<GpuMeshPrimitive> primitives;
-    std::uint32_t vertex_offset = 0;
-    std::uint32_t index_offset = 0;
+    // CPU geometry is held only until the budgeted GPU upload completes.
+    std::vector<Vertex> pending_vertices;
+    std::vector<std::uint32_t> pending_indices;
+    RangeAllocator::Range vertex_alloc{};
+    RangeAllocator::Range index_alloc{};
+    std::uint32_t vertex_offset = 0;  // in vertices inside the arena buffer
+    std::uint32_t index_offset = 0;   // in indices inside the arena buffer
+    std::uint32_t uploaded_vertices = 0;
+    std::uint32_t uploaded_indices = 0;
+    bool uploaded = true;
     float bounds_min[3] = {};
     float bounds_max[3] = {};
     bool has_bounds = false;
@@ -336,12 +371,33 @@ class RenderWorld final {
     std::vector<std::uint32_t> slots;
   };
 
-  auto UploadTexture(const TextureData &data, const Sampler &sampler) -> GpuTexture;
-  auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture) -> bool;
+  struct PendingMeshFree {
+    std::uint64_t timeline_value = 0;
+    RangeAllocator::Range vertex_alloc{};
+    RangeAllocator::Range index_alloc{};
+  };
+
+  struct PendingTextureStaging {
+    std::uint64_t timeline_value = 0;
+    std::vector<vkw::Buffer> staging;
+  };
+
+  auto UploadTexture(const TextureData &data) -> GpuTexture;
+  auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture,
+                       const Sampler &sampler) -> bool;
   auto AllocateObjectSlot() -> std::uint32_t;
   void ReleaseObjectSlotsNow(std::vector<std::uint32_t> slots);
+  auto EnsureUploadStaging(std::uint32_t slot) -> bool;
+  auto EnsureArenaBuffers(VkCommandBuffer cmd, std::uint64_t retire_timeline_value,
+                          bool &vertex_growth_copied, bool &index_growth_copied) -> bool;
+  void FreeMeshRanges(const RangeAllocator::Range &vertex_range,
+                      const RangeAllocator::Range &index_range);
+  void ReleaseEmptyArena(std::uint64_t retire_timeline_value);
 
   GpuContext *context_ = nullptr;
+  std::shared_ptr<SamplerCache> sampler_cache_;
+  bool sampler_anisotropy_supported_ = false;
+  float max_anisotropy_ = 1.0F;
 
   HandleTable<TextureTag, GpuTexture> textures_;
   HandleTable<MaterialTag, GpuMaterialInfo> materials_;
@@ -356,8 +412,16 @@ class RenderWorld final {
 
   vkw::Buffer vertex_buffer_;
   vkw::Buffer index_buffer_;
+  RangeAllocator vertex_allocator_{16};
+  RangeAllocator index_allocator_{4};
+  std::uint64_t vertex_capacity_bytes_ = 0;
+  std::uint64_t index_capacity_bytes_ = 0;
+  std::deque<MeshHandle> pending_mesh_uploads_;
+  std::vector<PendingMeshFree> pending_mesh_frees_;
+  std::array<vkw::Buffer, kFrameSlots> upload_staging_;
   std::vector<vkw::Buffer> pending_staging_;
-  bool arena_dirty_ = false;
+  std::vector<PendingTextureStaging> pending_texture_staging_;
+  std::uint64_t texture_upload_value_ = 0;
   bool pending_uploads_ = false;
 
   ObjectBuffers object_buffers_;

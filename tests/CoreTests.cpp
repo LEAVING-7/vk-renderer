@@ -3,6 +3,7 @@
 #include "core/Grow.hpp"
 #include "core/Handle.hpp"
 #include "core/MathUtil.hpp"
+#include "core/RangeAllocator.hpp"
 
 namespace vkr::test {
 namespace {
@@ -82,6 +83,59 @@ TEST_CASE("GrowCapacityUsesPowerOfTwoGrowth") {
   CHECK(GrowCapacity(1025) == 2048U);
   CHECK(GrowCapacity(1U << 30) == (1U << 30));
   CHECK(GrowCapacity(0xFFFFFFFFU) == 0xFFFFFFFFU);
+}
+
+TEST_CASE("RangeAllocatorReusesCoalescesAndKeepsOffsets") {
+  RangeAllocator allocator(16);
+  const RangeAllocator::Range a = allocator.Allocate(16);
+  const RangeAllocator::Range b = allocator.Allocate(16);
+  const RangeAllocator::Range c = allocator.Allocate(16);
+  CHECK(a.offset == 0U);
+  CHECK(b.offset == 16U);
+  CHECK(c.offset == 32U);
+  CHECK(allocator.HighWater() == 48U);
+  CHECK(allocator.InUse() == 48U);
+  CHECK(allocator.LiveCount() == 3U);
+
+  // Freeing all ranges coalesces them so a larger request fits at offset 0.
+  allocator.Free(a);
+  allocator.Free(c);
+  allocator.Free(b);
+  CHECK(allocator.Empty());
+  CHECK(allocator.InUse() == 0U);
+  const RangeAllocator::Range merged = allocator.Allocate(48);
+  CHECK(merged.offset == 0U);
+  CHECK(merged.size == 48U);
+  CHECK(allocator.HighWater() == 48U);
+
+  // Over-aligned requests round their granted size up and keep offsets aligned.
+  RangeAllocator aligned(16);
+  const RangeAllocator::Range odd = aligned.Allocate(17);
+  CHECK(odd.offset == 0U);
+  CHECK(odd.size == 32U);
+  const RangeAllocator::Range next = aligned.Allocate(8);
+  CHECK(next.offset == 32U);
+  CHECK(next.size == 16U);
+  CHECK(next.offset % 16U == 0U);
+  aligned.Free(odd);
+  const RangeAllocator::Range reused = aligned.Allocate(16);
+  CHECK(reused.offset == 0U);
+  CHECK(aligned.HighWater() == 48U);
+
+  // Freed middle ranges are reused first-fit and split cleanly.
+  RangeAllocator middle(16);
+  const auto first = middle.Allocate(16);
+  const auto second = middle.Allocate(16);
+  const auto third = middle.Allocate(16);
+  middle.Free(second);
+  const auto fit = middle.Allocate(16);
+  CHECK(fit.offset == second.offset);
+  const auto bump = middle.Allocate(16);
+  CHECK(bump.offset == third.offset + third.size);
+  static_cast<void>(first);
+  middle.Reset();
+  CHECK(middle.Empty());
+  CHECK(middle.HighWater() == 0U);
 }
 
 }  // namespace vkr::test

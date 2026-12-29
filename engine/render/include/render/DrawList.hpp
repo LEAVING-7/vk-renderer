@@ -26,6 +26,7 @@ enum class DrawCategory : std::uint32_t {
 struct DrawItem {
   std::uint32_t first_index = 0;
   std::uint32_t index_count = 0;
+  std::int32_t vertex_offset = 0;
   DrawCategory category = DrawCategory::kOpaque;
   InstanceData instance{};
   glm::vec4 center_radius{};  // world-space bounding sphere used by GPU culling

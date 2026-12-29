@@ -10,7 +10,7 @@ struct CullItem {
     uint category;
     uint local_index;
     uint flags;  // bit0: no bounds, always keep; bit1: inactive/hidden
-    uint pad0;
+    int vertex_offset;
     uint pad1;
     uint pad2;
 };
@@ -95,7 +95,7 @@ IndirectCommand MakeCommand(CullItem item, uint item_index) {
     command.index_count = item.index_count;
     command.instance_count = 1u;
     command.first_index = item.first_index;
-    command.vertex_offset = 0;
+    command.vertex_offset = item.vertex_offset;
     command.first_instance = item_index;
     return command;
 }

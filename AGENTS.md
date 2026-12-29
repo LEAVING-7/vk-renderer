@@ -27,7 +27,8 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
        core
 ```
 
-- `vkr_core`：`Log`、`MathUtil`、`Handle`（带 generation 的句柄表）、`Stats`
+- `vkr_core`：`Log`、`MathUtil`、`Handle`（带 generation 的句柄表）、`RangeAllocator`
+  （对齐区间分配/释放/合并，高水位增长不移动存活区间）、`Stats`
   （`FrameStats` / `PassTimings`）。
 - `vkr_platform`：`App`/`CreateApp` 抽象应用接口与 `SdlEntry.cpp`（唯一
   `SDL_MAIN_USE_CALLBACKS` 入口，负责 `SDL_Init(SDL_INIT_VIDEO)` 和四个 SDL 回调转发；
@@ -35,8 +36,9 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
   像素尺寸/DPI）、`FileMapping`。
 - `vkr_asset`：`AssetId`（稳定 ID，模型路径哈希 + 子资产派生）、`AssetRegistry`
   （同步/工作线程异步加载、状态 Loading/Ready/Failed、纹理解码缓存）、`ModelData`
-  （不可变资产，按 mesh 各自持有顶点/索引）、`GltfLoader`、`TextureLoader`、
-  `EnvironmentBaker`（程序化环境与 SH9，纯 CPU）。不依赖 Vulkan 对象/GPU 库。
+  （按 mesh 持有顶点/索引，GPU 上传交接后释放 CPU 几何和解码纹理）、`GltfLoader`、
+  `TextureLoader`、`EnvironmentBaker`（程序化环境与 SH9，纯 CPU）。不依赖 Vulkan
+  对象/GPU 库。
 - `vkr_gpu`：`GpuContext`（实例/设备/表面/分配器/上传器 + 全局 bindless 与材质表 +
   IBL 预计算 + 删除队列）、`FrameLoop`（swapchain、FrameSync、命令池）、
   `DeletionQueue`（按 timeline 延迟销毁）、`BindlessResources`/`SlotPool`、
@@ -45,8 +47,9 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
 - `vkr_render`：只依赖 `gpu` / `asset` 数据类型 / `core`，**不依赖 SDL、world、编辑器**：
   - `RenderWorld`：渲染器侧场景，提供 `CreateMesh` / `CreateMaterial` /
     `CreateTexture` / `AddInstance` / `Remove` / `AddLight` 等句柄 API；内部维护共享
-    vertex/index arena、逐纹理 bindless 槽位、逐材质表项、稳定 object slot 的持久化
-    object buffer（`InstanceData` + `CullItem` 双缓冲）与 ping-pong 可见性 buffer。
+    vertex/index arena（区间分配、按预算帧内上传、扩容用 GPU copy）、逐纹理 bindless
+    槽位与共享 sampler 缓存、逐材质表项、稳定 object slot 的持久化 object buffer
+    （`InstanceData` + `CullItem` 双缓冲）与 ping-pong 可见性 buffer。
   - `Renderer`：只接收 `FrameInput`（`RenderView`、extent、时间、`RenderSettings`、
     通用 `RenderOverlay*`、outline 的 `InstanceHandle` 列表）并接收 `RenderWorld&`；
     不持有 `Scene`/ECS，不构建 UI。
@@ -55,8 +58,11 @@ EnTT ECS 世界、Dear ImGui 编辑器调试 UI。渲染管线为 Deferred + For
   - `Overlay`：`RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现它）。
   - `RenderTargets`（含 Hi-Z mip 链）、`FrameResources`、`DrawList`、`PassLayouts`、
     `ShadowCascades`、`Capture`，`passes/` 下普通类 pass（无虚基类）与内部头。
-  - 渲染子 pass 使用 `RenderWorld` 的单一共享 vertex/index arena；mesh 增删由
-    `RenderWorld::Commit` 合并重建并通过 `Uploader` 上传，旧 buffer 走删除队列。
+  - 渲染子 pass 使用 `RenderWorld` 的单一共享 vertex/index arena；mesh 增删通过
+    `RangeAllocator` 增量分配区间，顶点/索引保持 mesh 内相对值，`CullItem.vertex_offset`
+    与 indirect 命令传递偏移；`Renderer` 在帧命令缓冲开头调用
+    `RenderWorld::RecordUploads`，按每帧 6 MiB 预算从每槽位 staging buffer 分批上传，
+    上传完成前实例在 `DrawList` 中保持 inactive。
 - `vkr_world`：EnTT ECS 世界与渲染桥：
   - `Components.hpp`：`StableId`、`Name`、`LocalTransform`、`WorldTransform`、
     `Parent`/`Children`、`Visibility`、`DirtyTransform`、`MeshRenderer`
@@ -232,7 +238,7 @@ cmake/
   VkrHelpers.cmake    DLL 复制、vkr_add_app（共享 SDL 入口）与 vkr_embed_spirv
 engine/
   CMakeLists.txt  按依赖顺序 add_subdirectory 各引擎模块；各模块目录自带 CMakeLists.txt
-  core/       include/core/{Log,MathUtil,Handle,Stats,Grow}.hpp, src/Log.cpp
+  core/       include/core/{Log,MathUtil,Handle,Stats,Grow,RangeAllocator}.hpp, src/Log.cpp
   platform/   include/platform/{App,Window,FileMapping}.hpp, src/SdlEntry.cpp 等
   gpu/        GpuContext/FrameLoop/DeletionQueue/BindlessResources/SlotPool/GpuProfiler/
               EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
@@ -285,8 +291,10 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   主线程 `Poll()` 发布就绪状态。`Unload` 只释放 CPU 数据；`Engine::UnloadModel` 先销毁
   该资产的 prefab 实体，再让 `RenderSync` 通过删除队列延迟释放 GPU 纹理/bindless 槽/
   材质表项/网格，实现按资产卸载与多模型同屏。
-- **资产格式**：`ModelData` 为不可变资产；每个 `Mesh` 自带顶点/索引（图元 first_vertex/
-  first_index 相对本 mesh 数组），便于 `RenderWorld` 按 mesh 单独创建/卸载；glTF 图像
+- **资产格式**：`ModelData` 加载后在资产层共享，每个 `Mesh` 自带顶点/索引（图元 first_vertex/
+  first_index 相对本 mesh 数组）；`RenderSync` 把 mesh 几何交给 `RenderWorld` 后
+  `AssetRegistry::TakeMeshGeometry` 清空 `ModelData` 中的 CPU 副本，纹理上传后
+  `ReleaseDecodedTextures` 释放解码像素与图像编码/mmap 存储。glTF 图像
   `Image::encoded` 是 mmap 视图，`TextureData::levels` 是 `owned_pixels` 或 libktx
   `storage` 的视图。材质支持 base/metalrough/normal/emissive/occlusion 贴图、alpha
   mask/blend、double-sided、clearcoat、specular/ior、emissive strength、unlit、传输
@@ -383,9 +391,13 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码）；
     清屏色在 CPU 侧 sRGB→linear 后传入，保证最终显示色一致。
 - **上传**：单层 mip0 优先 `vkw::UploadImageDataHostCopy`（不可用时回退 staging），
-  KTX2 多 mip staging 按 offset 直接写入、无 `concat`；网格顶点/索引走 `Uploader`；
-  材质表通过映射内存直接写入并 flush；`RenderWorld::Commit` 在帧前一次性 flush/wait
-  待上传批次。
+  KTX2 多 mip staging 按 offset 直接写入、无 `concat`；纹理上传仅在帧前
+  `RenderWorld::Commit` 中 flush（不等待），帧提交通过 timeline semaphore 等待上传器，
+  KTX2 staging buffer 与 Uploader 批次在 timeline 完成后由 `CollectGarbage` 回收；
+  mesh 顶点/索引走帧内 `RecordUploads` 预算上传（每帧 6 MiB，每帧槽位独立 staging
+  buffer，分块上传大 mesh）；材质表通过映射内存直接写入并 flush。
+  纹理 sampler 按参数在 `RenderWorld` 的 `SamplerCache` 中共享（引用计数），设备支持
+  `samplerAnisotropy` 时线性过滤启用最高至 16x 各向异性。
 - **UI 与交互**：`Application` 先转发 SDL 事件给 `DebugUi::ProcessEvent`，再把
   `WantCaptureMouse/Keyboard` 传给 `InputRouter::HandleEvent`；`InputRouter` 只映射
   `Action` 和指针状态，`Application`/sample 消费映射结果驱动相机。`DebugUi::Init`
@@ -413,9 +425,11 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 以下按设计文档路线记录，当前未实现或仅为近似实现：
 
-- [ ] **Cooker / 运行时资产格式**：`tools/cooker`（glTF→`.mesh/.tex/.mat/.prefab` +
-  manifest、meshoptimizer 网格优化/量化、KTX2 纹理压缩、热重载与文件监视）；当前
-  `AssetRegistry` 加载原始 glTF 并在 worker 线程解码纹理，`ModelData` 尚未 cook。
+- [ ] **资产稳定 ID / Cooker / 流式取消**：`tools/cooker`（glTF→`.mesh/.tex/.mat/.prefab`
+  + manifest、meshoptimizer 网格优化/量化、KTX2 纹理压缩、热重载与文件监视）尚未实现；
+  `AssetId` 仍是路径哈希，`RequestLoad` 异步加载不可取消；当前 `AssetRegistry` 加载原始
+  glTF 并在 worker 线程解码纹理，`ModelData` 尚未 cook。几何已支持增量预算上传和 GPU
+  后释放 CPU 副本。
 - [ ] **Clustered lighting / 局部光源阴影**：点光源与聚光灯直接光照已实现（每帧槽位
   SSBO + `shaders/common/lighting.glsl` 全量循环，`PointLight`/`SpotLight` 经 `RenderSync`
   同步，最多 256 盏）；后续改为 clustered/tiled 分配，并增加点光立方阴影与聚光阴影贴图。
@@ -429,9 +443,9 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   替换为完整 GTAO horizon 搜索，并保持可关闭。
 - [ ] **环境烘焙迁移到 compute**：当前 `gpu/EnvironmentBaker` 用一次全屏渲染烘焙 SH9
   辐照度、GGX 预滤波与 DFG LUT；后续可改为 compute shader 预计算并缓存到磁盘。
-- [ ] **RenderWorld 增量更新**：当前 `DrawList` 每帧从 `RenderWorld` 实例生成绘制项并
-  整缓冲写入 object buffer，mesh arena 增删时整体重建；后续按脏区间更新。材质表/纹理
-  已支持逐项创建与延迟释放。
+- [ ] **DrawList 增量更新**：mesh arena 已支持区间分配与帧内预算上传；`DrawList` 仍每帧
+  从 `RenderWorld` 实例重建并整缓冲写入 object buffer，后续按脏区间更新。材质表/纹理
+  已支持逐项创建、采样器共享与延迟释放。
 - [ ] **游戏子系统与编辑器完整功能**：physics（Jolt）、audio（miniaudio）、动画混合
   （ozz）、action 映射文件、job system、独立离屏渲染目标（编辑器视口）与 ImGui
   undo/redo、拾取 ID buffer、play mode 等未实现；目前仅完成模块边界、EnTT 世界、

@@ -137,9 +137,9 @@ struct Camera {
   float zfar = 1000.0F;
 };
 
-// Asset-layer model: immutable after loading. Meshes, materials, textures,
-// node templates and animations live here; runtime edits/instances live in
-// scene/Scene.
+// Asset-layer model: shared after loading. CPU-side mesh geometry and decoded
+// texture payloads are released once handed to GPU upload; metadata (nodes,
+// primitives, materials, textures, animations) stays resident.
 struct ModelData {
   std::vector<Mesh> meshes;
   std::vector<NodeTemplate> nodes;

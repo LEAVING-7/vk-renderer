@@ -168,7 +168,8 @@ void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
         push.material_index = 0;
         vkw::CmdPushConstants(device, cmd, highlight_pipeline_.Layout(), VK_SHADER_STAGE_VERTEX_BIT,
                               push);
-        vkw::CmdDrawIndexed(device, cmd, item.index_count, 1, item.first_index, 0, 0);
+        vkw::CmdDrawIndexed(device, cmd, item.index_count, 1, item.first_index,
+                            item.vertex_offset, 0);
       }
     }
   }
