@@ -1,8 +1,5 @@
 add_library(vkr_gpu STATIC
-    src/BindlessResources.cpp
-    src/DeletionQueue.cpp
     src/EnvironmentBaker.cpp
-    src/FrameLoop.cpp
     src/GpuContext.cpp
     src/GpuProfiler.cpp
     src/MaterialTable.cpp

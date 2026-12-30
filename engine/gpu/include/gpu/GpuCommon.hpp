@@ -27,16 +27,4 @@ inline constexpr std::uint32_t kGBufferCount = 4;
 // Linear HDR radiance accumulated by lighting + transparent passes.
 inline constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
-// Host-visible buffer description for staging and uniform data (persistently
-// mapped, sequential write).
-inline auto HostBufferDesc(VkDeviceSize size, VkBufferUsageFlags2 usage) -> vkw::BufferDesc {
-  return vkw::BufferDesc{
-      .size = size,
-      .usage = usage,
-      .memory_usage = VMA_MEMORY_USAGE_CPU_ONLY,
-      .flags =
-          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-  };
-}
-
 }  // namespace vkr

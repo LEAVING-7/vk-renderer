@@ -10,63 +10,44 @@ GpuProfiler::~GpuProfiler() { Shutdown(); }
 
 auto GpuProfiler::Init(const vkw::Device &device) -> bool {
   Shutdown();
-  device_ = &device;
-  period_ns_ = device.Properties().limits.timestampPeriod;
-  if (!(period_ns_ > 0.0F)) {
-    return true;  // timestamps unavailable: profiling becomes a no-op
-  }
-  const VkQueryPoolCreateInfo info{
-      .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-      .queryType = VK_QUERY_TYPE_TIMESTAMP,
-      .queryCount = kMaxSlots * kTimestampCount,
-  };
-  if (device->vkCreateQueryPool(device.Handle(), &info, nullptr, &pool_) != VK_SUCCESS) {
+  if (query_pool_.Init(device, kMaxSlots * kTimestampCount) != VK_SUCCESS) {
     vkr::log::Error("failed to create timestamp query pool");
     return false;
   }
-  device->vkResetQueryPool(device.Handle(), pool_, 0, info.queryCount);
   return true;
 }
 
-void GpuProfiler::Shutdown() {
-  if (device_ != nullptr && pool_ != VK_NULL_HANDLE) {
-    device_->DevTable().vkDestroyQueryPool(device_->Handle(), pool_, nullptr);
-  }
-  pool_ = VK_NULL_HANDLE;
-  device_ = nullptr;
-  period_ns_ = 0.0F;
-}
+void GpuProfiler::Shutdown() { query_pool_.Shutdown(); }
 
 void GpuProfiler::BeginFrame(VkCommandBuffer cmd, std::uint32_t slot, const vkw::Device &device) {
-  if (pool_ == VK_NULL_HANDLE) {
+  (void)device;
+  if (!query_pool_) {
     return;
   }
-  device->vkCmdResetQueryPool(cmd, pool_, slot * kTimestampCount, kTimestampCount);
+  query_pool_.Reset(cmd, slot * kTimestampCount, kTimestampCount);
 }
 
 void GpuProfiler::Write(VkCommandBuffer cmd, std::uint32_t slot, std::uint32_t index,
                         const vkw::Device &device) {
-  if (pool_ == VK_NULL_HANDLE) {
+  (void)device;
+  if (!query_pool_) {
     return;
   }
-  device->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, pool_,
-                              slot * kTimestampCount + index);
+  query_pool_.Write(cmd, slot * kTimestampCount + index);
 }
 
 auto GpuProfiler::ReadPrevious(const vkw::Device &device, std::uint32_t slot, PassTimings &out)
     -> bool {
-  if (pool_ == VK_NULL_HANDLE) {
+  if (!query_pool_) {
     return false;
   }
   std::array<std::uint64_t, kTimestampCount> ticks{};
-  const VkResult result = device->vkGetQueryPoolResults(
-      device.Handle(), pool_, slot * kTimestampCount, kTimestampCount, sizeof(ticks), ticks.data(),
-      sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
-  if (result != VK_SUCCESS) {
+  if (!query_pool_.Read(device, slot * kTimestampCount, kTimestampCount, ticks)) {
     return false;
   }
-  const auto segment = [this, &ticks](std::uint32_t index) -> float {
-    return static_cast<float>(static_cast<double>(ticks[index + 1] - ticks[index]) * period_ns_
+  const float period_ns = query_pool_.PeriodNs();
+  const auto segment = [&ticks, period_ns](std::uint32_t index) -> float {
+    return static_cast<float>(static_cast<double>(ticks[index + 1] - ticks[index]) * period_ns
                               / 1e6);
   };
   const float cull = segment(0);

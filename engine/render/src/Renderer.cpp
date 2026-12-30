@@ -379,12 +379,8 @@ auto Renderer::Render(FrameInput &input) -> Result {
     return Result::kFailure;
   }
   const VkCommandBuffer cmd = frame.cmd;
-  VKW_ASSERT(device_->vkResetCommandBuffer(cmd, 0) == VK_SUCCESS);
-  const VkCommandBufferBeginInfo begin_info{
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-  };
-  VKW_ASSERT(device_->vkBeginCommandBuffer(cmd, &begin_info) == VK_SUCCESS);
+  vkw::CmdResetCommandBuffer(device_, cmd);
+  vkw::CmdBeginCommandBuffer(device_, cmd);
   if (!world_->RecordUploads(cmd, frame.slot, frame.timeline_value)) {
     vkr::log::Error("failed to record mesh uploads");
     return Result::kFailure;
@@ -653,7 +649,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
   } else {
     vkw::CmdTransitionSwapchainToPresent(device_, cmd, frame_loop_.Swapchain().Image());
   }
-  VKW_ASSERT(device_->vkEndCommandBuffer(cmd) == VK_SUCCESS);
+  vkw::CmdEndCommandBuffer(device_, cmd);
 
   const FramePresentResult present =
       frame_loop_.EndFrame(device_, frame, uploader_.Timeline(), world_->TextureUploadValue());
@@ -694,7 +690,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
 
 void Renderer::Shutdown() {
   if (device_) {
-    device_->vkDeviceWaitIdle(device_.Handle());
+    device_.WaitIdle();
   }
   capture_ = Capture{};
   draw_list_ = DrawList{};

@@ -196,11 +196,7 @@ auto PackLightData(const LightDesc &desc, GpuLightData &out) -> bool {
 auto LoadMipZero(const vkw::Device &device, vkw::Allocator &allocator, vkw::Uploader &uploader,
                  const vkw::Image &image, VkExtent2D extent, std::span<const std::byte> data)
     -> bool {
-  const bool host_copy = device.HostImageCopySupported() && allocator.HostImageCopyEnabled()
-                         && (image.Usage() & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) != 0
-                         && allocator.SupportsHostImageCopyLayout(VK_IMAGE_LAYOUT_GENERAL)
-                         && device->vkTransitionImageLayout != nullptr
-                         && device->vkCopyMemoryToImage != nullptr;
+  const bool host_copy = allocator.CanUploadHostCopy(image);
   if (host_copy) {
     return vkw::UploadImageDataHostCopy(device, allocator, image, extent, data,
                                         VK_IMAGE_LAYOUT_GENERAL)
@@ -289,7 +285,7 @@ auto RenderWorld::UploadTexture(const TextureData &data) -> GpuTexture {
       total_size += static_cast<VkDeviceSize>(level.size());
     }
     vkw::Buffer staging =
-        allocator.CreateBuffer(HostBufferDesc(total_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
+        allocator.CreateBuffer(vkw::HostBufferDesc(total_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
     if (!staging) {
       vkr::log::Error("failed to create KTX2 staging buffer");
       return out;
@@ -336,11 +332,7 @@ auto RenderWorld::UploadTexture(const TextureData &data) -> GpuTexture {
 auto RenderWorld::Init(GpuContext &context) -> bool {
   Shutdown();
   context_ = &context;
-  const VkPhysicalDeviceFeatures features = [&context]() {
-    VkPhysicalDeviceFeatures out{};
-    context.Device().Inst()->vkGetPhysicalDeviceFeatures(context.Device().PhysicalDevice(), &out);
-    return out;
-  }();
+  const VkPhysicalDeviceFeatures features = context.Device().Features();
   const float limit = std::min(16.0F, context.Device().Properties().limits.maxSamplerAnisotropy);
   sampler_anisotropy_supported_ = features.samplerAnisotropy == VK_TRUE && limit > 1.0F;
   max_anisotropy_ = limit > 0.0F ? limit : 1.0F;
@@ -374,7 +366,7 @@ auto RenderWorld::Init(GpuContext &context) -> bool {
   const auto light_flags =
       VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
   for (vkw::Buffer &buffer : light_buffers_) {
-    buffer = context.Allocator().CreateBuffer(HostBufferDesc(
+    buffer = context.Allocator().CreateBuffer(vkw::HostBufferDesc(
         static_cast<VkDeviceSize>(kMaxLocalLights) * sizeof(GpuLightData), light_flags));
     if (!buffer || buffer.Address() == 0) {
       vkr::log::Error("failed to create local light buffer");
@@ -655,7 +647,7 @@ auto RenderWorld::EnsureUploadStaging(std::uint32_t slot) -> bool {
   if (context_ == nullptr) {
     return false;
   }
-  upload_staging_[slot] = context_->Allocator().CreateBuffer(HostBufferDesc(
+  upload_staging_[slot] = context_->Allocator().CreateBuffer(vkw::HostBufferDesc(
       static_cast<VkDeviceSize>(kDefaultMeshUploadBudget), VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT));
   if (!upload_staging_[slot] || upload_staging_[slot].Mapped() == nullptr) {
     vkr::log::Error("failed to create mesh upload staging buffer");
@@ -973,12 +965,8 @@ void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value,
   ReleaseEmptyArena(retire_timeline_value);
   if (context_ != nullptr) {
     vkw::Uploader &uploader = context_->Uploader();
-    const vkw::Device &device = context_->Device();
-    std::uint64_t upload_completed = 0;
-    if (uploader.Timeline() != VK_NULL_HANDLE
-        && device->vkGetSemaphoreCounterValue(device.Handle(), uploader.Timeline(),
-                                              &upload_completed)
-               == VK_SUCCESS) {
+    if (uploader.Timeline() != VK_NULL_HANDLE) {
+      const std::uint64_t upload_completed = uploader.CompletedValue();
       for (std::size_t i = 0; i < pending_texture_staging_.size();) {
         if (pending_texture_staging_[i].timeline_value <= upload_completed) {
           pending_texture_staging_.erase(pending_texture_staging_.begin()
@@ -1082,14 +1070,14 @@ auto RenderWorld::EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator
   const auto storage_flags =
       VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
   for (std::uint32_t slot = 0; slot < kFrameSlots; ++slot) {
-    fresh.instances[slot] = allocator.CreateBuffer(HostBufferDesc(
+    fresh.instances[slot] = allocator.CreateBuffer(vkw::HostBufferDesc(
         static_cast<VkDeviceSize>(new_capacity) * sizeof(InstanceData), storage_flags));
     if (!fresh.instances[slot] || fresh.instances[slot].Address() == 0) {
       vkr::log::Error("failed to create instance data buffer");
       return false;
     }
-    fresh.cull_items[slot] = allocator.CreateBuffer(
-        HostBufferDesc(static_cast<VkDeviceSize>(new_capacity) * sizeof(CullItem), storage_flags));
+    fresh.cull_items[slot] = allocator.CreateBuffer(vkw::HostBufferDesc(
+        static_cast<VkDeviceSize>(new_capacity) * sizeof(CullItem), storage_flags));
     if (!fresh.cull_items[slot] || fresh.cull_items[slot].Address() == 0) {
       vkr::log::Error("failed to create cull item buffer");
       return false;
@@ -1097,7 +1085,7 @@ auto RenderWorld::EnsureObjectCapacity(const vkw::Device &device, vkw::Allocator
   }
   const std::vector<std::uint32_t> zeros(new_capacity, 0U);
   for (std::uint32_t index = 0; index < kVisibilityBufferCount; ++index) {
-    fresh.visibility[index] = allocator.CreateBuffer(HostBufferDesc(
+    fresh.visibility[index] = allocator.CreateBuffer(vkw::HostBufferDesc(
         static_cast<VkDeviceSize>(new_capacity) * sizeof(std::uint32_t), storage_flags));
     if (!fresh.visibility[index] || fresh.visibility[index].Address() == 0) {
       vkr::log::Error("failed to create object visibility buffer");

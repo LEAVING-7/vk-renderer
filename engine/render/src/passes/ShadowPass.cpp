@@ -3,8 +3,8 @@
 #include <array>
 
 #include "asset/ModelData.hpp"
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
+#include "gpu/GpuCommon.hpp"
 #include "render/ShaderLayout.hpp"
 #include "shadow_frag_spv.h"
 #include "shadow_vert_spv.h"
@@ -150,8 +150,8 @@ void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdPushConstants(device, cmd, pipeline_.Layout(), VK_SHADER_STAGE_VERTEX_BIT,
                           light_view_proj[cascade]);
     const std::uint32_t arg_index = FrameResources::kShadowArgBase + cascade;
-    device->vkCmdDrawIndexedIndirectCount(
-        cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
+    vkw::CmdDrawIndexedIndirectCount(
+        device, cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
         resources.ArgOffset(arg_index),
         resources.CountBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
         resources.CountOffset(arg_index), resources.Capacity(),

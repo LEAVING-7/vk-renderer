@@ -4,8 +4,8 @@
 #include <string>
 #include <vector>
 
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
+#include "gpu/GpuCommon.hpp"
 #include "vkw/Commands.hpp"
 
 namespace vkr {
@@ -22,7 +22,7 @@ void Capture::RecordCopy(VkCommandBuffer cmd, const vkw::Device &device,
   const VkDeviceSize capture_bytes =
       static_cast<VkDeviceSize>(swapchain.Extent().width) * swapchain.Extent().height * 4U;
   out_buffer =
-      allocator.CreateBuffer(HostBufferDesc(capture_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
+      allocator.CreateBuffer(vkw::HostBufferDesc(capture_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
   if (out_buffer && *out_buffer) {
     const VkBufferImageCopy region{
         .bufferOffset = 0,
@@ -42,7 +42,7 @@ void Capture::Finish(const vkw::Device &device, const vkw::Swapchain &swapchain,
   if (!buffer.has_value()) {
     return;
   }
-  device->vkDeviceWaitIdle(device.Handle());
+  device.WaitIdle();
   const VkFormat format = swapchain.Format();
   const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
   if (buffer->Mapped() != nullptr) {

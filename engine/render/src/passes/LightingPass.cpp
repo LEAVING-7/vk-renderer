@@ -2,9 +2,9 @@
 
 #include <array>
 
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "fullscreen_vert_spv.h"
+#include "gpu/GpuCommon.hpp"
 #include "lighting_frag_spv.h"
 #include "vkw/Commands.hpp"
 #include "vkw/Pipeline.hpp"
@@ -32,43 +32,13 @@ void LightingPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                           const RenderTargets &targets, const FrameResources &resources,
                           const BindlessResources &bindless, VkImageView shadow_view,
                           VkSampler shadow_sampler, VkImageView ao_view, std::uint32_t slot) {
-  const std::array<VkDescriptorImageInfo, 5> sampled_infos = {{
-      {.imageView = targets.GBufferView(0), .imageLayout = VK_IMAGE_LAYOUT_GENERAL},
-      {.imageView = targets.GBufferView(1), .imageLayout = VK_IMAGE_LAYOUT_GENERAL},
-      {.imageView = targets.GBufferView(2), .imageLayout = VK_IMAGE_LAYOUT_GENERAL},
-      {.imageView = targets.GBufferView(3), .imageLayout = VK_IMAGE_LAYOUT_GENERAL},
-      {.imageView = targets.DepthView(), .imageLayout = VK_IMAGE_LAYOUT_GENERAL},
-  }};
-  const VkDescriptorImageInfo shadow_info{
-      .sampler = shadow_sampler,
-      .imageView = shadow_view,
-      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-  };
-  const VkDescriptorImageInfo ao_info{.imageView = ao_view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  std::array<VkWriteDescriptorSet, 7> writes{};
-  for (std::uint32_t binding = 0; binding < 5; ++binding) {
-    writes[binding] = VkWriteDescriptorSet{
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstBinding = binding,
-        .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .pImageInfo = &sampled_infos[binding],
-    };
+  vkw::DescriptorWriter writer;
+  for (std::uint32_t binding = 0; binding < 4; ++binding) {
+    writer.SampledImage(binding, targets.GBufferView(binding));
   }
-  writes[5] = VkWriteDescriptorSet{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstBinding = 5,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .pImageInfo = &shadow_info,
-  };
-  writes[6] = VkWriteDescriptorSet{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstBinding = 7,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-      .pImageInfo = &ao_info,
-  };
+  writer.SampledImage(4, targets.DepthView())
+      .CombinedImageSampler(5, shadow_view, shadow_sampler)
+      .SampledImage(7, ao_view);
 
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
       vkw::MakeColorAttachment(targets.HdrView(), vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F)),
@@ -80,8 +50,7 @@ void LightingPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                             resources.FrameSet(slot));
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 2,
                             bindless.Set());
-  vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1,
-                          std::span(writes.data(), writes.size()));
+  writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1);
   vkw::CmdDraw(device, cmd, 3, 1, 0, 0);
   vkw::CmdEndRendering(device, cmd);
 }

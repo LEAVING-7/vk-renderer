@@ -10,11 +10,9 @@ namespace vkr {
 namespace {
 
 auto SupportsAttachmentAndSampling(const vkw::Device &device, VkFormat format) -> bool {
-  VkFormatProperties props{};
-  device.Inst()->vkGetPhysicalDeviceFormatProperties(device.PhysicalDevice(), format, &props);
   const VkFormatFeatureFlags required =
       VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-  return (props.optimalTilingFeatures & required) == required;
+  return device.SupportsFormatFeatures(format, required);
 }
 
 }  // namespace
@@ -136,12 +134,9 @@ auto RenderTargets::Create(const vkw::Device &device, vkw::Allocator &allocator,
     }
   }
 
-  VkFormatProperties hiz_properties{};
-  device.Inst()->vkGetPhysicalDeviceFormatProperties(device.PhysicalDevice(), VK_FORMAT_R32_SFLOAT,
-                                                     &hiz_properties);
   const VkFormatFeatureFlags hiz_features =
       VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-  if ((hiz_properties.optimalTilingFeatures & hiz_features) == hiz_features) {
+  if (device.SupportsFormatFeatures(VK_FORMAT_R32_SFLOAT, hiz_features)) {
     const std::uint32_t mips = vkw::MipLevelCount(extent.width, extent.height);
     hiz_image_ = allocator.CreateImage(
         vkw::MakeImageCreateInfo2D(VK_FORMAT_R32_SFLOAT, extent,

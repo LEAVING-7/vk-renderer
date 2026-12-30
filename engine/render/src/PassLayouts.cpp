@@ -9,43 +9,34 @@ namespace vkr {
 auto PassLayouts::Init(const vkw::Device &device, const vkw::DescriptorSetLayout &bindless_layout)
     -> bool {
   Shutdown();
-  const auto ubo = [](std::uint32_t binding) {
-    return VkDescriptorSetLayoutBinding{
-        .binding = binding,
-        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = 1,
-        .stageFlags =
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-    };
-  };
-  const std::array<VkDescriptorSetLayoutBinding, 3> frame_bindings = {ubo(0), ubo(1), ubo(2)};
-  if (frame_layout_.Init(device, frame_bindings) != VK_SUCCESS) {
+  const VkShaderStageFlags ubo_stages =
+      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  vkw::DescriptorSetLayoutBuilder frame_builder;
+  frame_builder.AddBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ubo_stages)
+      .AddBinding(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ubo_stages)
+      .AddBinding(2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ubo_stages);
+  if (frame_builder.Build(device, frame_layout_) != VK_SUCCESS) {
     return false;
   }
-  const auto sampled = [](std::uint32_t binding, VkDescriptorType type) {
-    return VkDescriptorSetLayoutBinding{
-        .binding = binding,
-        .descriptorType = type,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-    };
-  };
-  const std::array<VkDescriptorSetLayoutBinding, 12> pass_bindings = {
-      sampled(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
-      sampled(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-      sampled(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),   // Hi-Z for culling
-      sampled(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),   // bloom / post sampling
-      sampled(10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),  // TAA history
-      sampled(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),           // shadow map debug view
-  };
-  if (pass_layout_.Init(device, pass_bindings,
-                        VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)
+  const VkShaderStageFlags sampled_stages =
+      VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+  vkw::DescriptorSetLayoutBuilder pass_builder;
+  for (std::uint32_t binding = 0; binding <= 4; ++binding) {
+    pass_builder.AddBinding(binding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampled_stages);
+  }
+  pass_builder.AddBinding(5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sampled_stages)
+      .AddBinding(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampled_stages)
+      .AddBinding(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampled_stages)
+      .AddBinding(8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                  sampled_stages)  // Hi-Z for culling
+      .AddBinding(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                  sampled_stages)  // bloom / post sampling
+      .AddBinding(10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                  sampled_stages)  // TAA history
+      .AddBinding(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                  sampled_stages);  // shadow map debug view
+  if (pass_builder.Build(device, pass_layout_,
+                         VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)
       != VK_SUCCESS) {
     return false;
   }

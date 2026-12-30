@@ -1,10 +1,10 @@
 #include "render/passes/GBufferPass.hpp"
 
 #include "asset/ModelData.hpp"
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "gbuffer_frag_spv.h"
 #include "gbuffer_vert_spv.h"
+#include "gpu/GpuCommon.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/Pipeline.hpp"
 
@@ -101,8 +101,8 @@ void GBufferPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdSetCullMode(device, cmd, cull);
     vkw::CmdSetFrontFace(device, cmd, face);
     const std::uint32_t arg_index = static_cast<std::uint32_t>(category);
-    device->vkCmdDrawIndexedIndirectCount(
-        cmd, resources.ArgBuffer(slot, camera_set).Handle(), resources.ArgOffset(arg_index),
+    vkw::CmdDrawIndexedIndirectCount(
+        device, cmd, resources.ArgBuffer(slot, camera_set).Handle(), resources.ArgOffset(arg_index),
         resources.CountBuffer(slot, camera_set).Handle(), resources.CountOffset(arg_index),
         resources.Capacity(), sizeof(VkDrawIndexedIndirectCommand));
   };

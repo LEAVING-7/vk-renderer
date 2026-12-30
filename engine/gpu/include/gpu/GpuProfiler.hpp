@@ -5,6 +5,7 @@
 
 #include "core/Stats.hpp"
 #include "vkw/Device.hpp"
+#include "vkw/TimestampQueryPool.hpp"
 
 namespace vkr {
 
@@ -30,9 +31,7 @@ class GpuProfiler final {
   auto ReadPrevious(const vkw::Device &device, std::uint32_t slot, PassTimings &out) -> bool;
 
  private:
-  const vkw::Device *device_ = nullptr;
-  VkQueryPool pool_ = VK_NULL_HANDLE;
-  float period_ns_ = 0.0F;
+  vkw::TimestampQueryPool query_pool_;
 };
 
 }  // namespace vkr

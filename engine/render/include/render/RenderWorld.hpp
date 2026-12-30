@@ -9,10 +9,10 @@
 
 #include "asset/ModelData.hpp"
 #include "asset/TextureLoader.hpp"
+#include "core/DeletionQueue.hpp"
 #include "core/Handle.hpp"
 #include "core/RangeAllocator.hpp"
 #include "gpu/BindlessResources.hpp"
-#include "gpu/DeletionQueue.hpp"
 #include "gpu/GpuCommon.hpp"
 #include "gpu/MaterialTable.hpp"
 #include "render/ShaderLayout.hpp"

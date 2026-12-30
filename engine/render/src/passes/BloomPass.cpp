@@ -82,18 +82,8 @@ void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
                            const vkw::GraphicsPipeline &pipeline, const FrameResources &resources,
                            std::uint32_t slot, VkImageView source_view, VkSampler sampler,
                            VkImageView target_view, VkExtent2D extent, bool load_existing) const {
-  const VkDescriptorImageInfo source_info{
-      .sampler = sampler,
-      .imageView = source_view,
-      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-  };
-  const VkWriteDescriptorSet write{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstBinding = 9,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .pImageInfo = &source_info,
-  };
+  vkw::DescriptorWriter writer;
+  writer.CombinedImageSampler(9, source_view, sampler);
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
       vkw::MakeColorAttachment(
           target_view, vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F),
@@ -105,8 +95,7 @@ void BloomPass::RecordPass(VkCommandBuffer cmd, const vkw::Device &device,
   vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.Handle());
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.Layout(), 0,
                             resources.FrameSet(slot));
-  vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.Layout(), 1,
-                          std::span(&write, 1));
+  writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.Layout(), 1);
   vkw::CmdDraw(device, cmd, 3, 1, 0, 0);
   vkw::CmdEndRendering(device, cmd);
 }

@@ -42,7 +42,7 @@ static_assert(offsetof(CullPush, current_visibility_address) == 56);
 constexpr std::uint32_t kCullGroupSize = 64;
 
 void ClearCountBuffer(VkCommandBuffer cmd, const vkw::Device &device, const vkw::Buffer &counts) {
-  device->vkCmdFillBuffer(cmd, counts.Handle(), 0, VK_WHOLE_SIZE, 0);
+  vkw::CmdFillBuffer(device, cmd, counts.Handle(), 0, VK_WHOLE_SIZE, 0);
   vkw::CmdBufferBarrier(device, cmd, counts.Handle(), vkw::stage::kTransfer,
                         vkw::access::kTransferWrite, vkw::stage::kComputeShader,
                         vkw::access::kShaderStorageRead | vkw::access::kShaderStorageWrite);
@@ -201,18 +201,8 @@ void CullPass::RecordOcclusion(VkCommandBuffer cmd, const vkw::Device &device,
   const bool dispatched = item_count > 0 && static_cast<bool>(occlusion_pipeline_)
                           && hiz_view != VK_NULL_HANDLE && hiz_sampler != VK_NULL_HANDLE;
   if (dispatched) {
-    const VkDescriptorImageInfo hiz_info{
-        .sampler = hiz_sampler,
-        .imageView = hiz_view,
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-    };
-    const VkWriteDescriptorSet hiz_write{
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstBinding = 8,
-        .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .pImageInfo = &hiz_info,
-    };
+    vkw::DescriptorWriter writer;
+    writer.CombinedImageSampler(8, hiz_view, hiz_sampler);
     const CullPush push{
         .items_address = render_world.CullItemAddress(slot),
         .args_address = resources.ArgAddress(slot, FrameResources::IndirectSet::kOcclusion),
@@ -228,8 +218,7 @@ void CullPass::RecordOcclusion(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occlusion_pipeline_.Handle());
     vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                               occlusion_pipeline_.Layout(), 0, resources.FrameSet(slot));
-    vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                            occlusion_pipeline_.Layout(), 1, std::span(&hiz_write, 1));
+    writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occlusion_pipeline_.Layout(), 1);
     vkw::CmdPushConstants(device, cmd, occlusion_pipeline_.Layout(), VK_SHADER_STAGE_COMPUTE_BIT,
                           push);
     vkw::CmdDispatch(device, cmd, (item_count + kCullGroupSize - 1U) / kCullGroupSize);

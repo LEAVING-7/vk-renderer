@@ -33,38 +33,10 @@ void TaaPass::Record(VkCommandBuffer cmd, const vkw::Device &device, VkExtent2D 
                      VkImageView output_view, VkSampler history_sampler,
                      const FrameResources &resources, const BindlessResources &bindless,
                      std::uint32_t slot) {
-  const VkDescriptorImageInfo depth_info{.imageView = depth_view,
-                                         .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorImageInfo hdr_info{.imageView = hdr_view,
-                                       .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorImageInfo history_info{
-      .sampler = history_sampler,
-      .imageView = history_view,
-      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-  };
-  const std::array<VkWriteDescriptorSet, 3> writes = {{
-      VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstBinding = 4,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-          .pImageInfo = &depth_info,
-      },
-      VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstBinding = 6,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-          .pImageInfo = &hdr_info,
-      },
-      VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstBinding = 10,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-          .pImageInfo = &history_info,
-      },
-  }};
+  vkw::DescriptorWriter writer;
+  writer.SampledImage(4, depth_view)
+      .SampledImage(6, hdr_view)
+      .CombinedImageSampler(10, history_view, history_sampler);
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
       vkw::MakeColorAttachment(output_view, vkw::ClearColor(0.0F, 0.0F, 0.0F, 1.0F)),
   };
@@ -75,8 +47,7 @@ void TaaPass::Record(VkCommandBuffer cmd, const vkw::Device &device, VkExtent2D 
                             resources.FrameSet(slot));
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 2,
                             bindless.Set());
-  vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1,
-                          std::span(writes.data(), writes.size()));
+  writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1);
   vkw::CmdDraw(device, cmd, 3, 1, 0, 0);
   vkw::CmdEndRendering(device, cmd);
 }

@@ -60,32 +60,10 @@ void HiZPass::Record(VkCommandBuffer cmd, const vkw::Device &device, const Rende
   const std::uint32_t mip_count = targets.HiZMipCount();
   vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.Handle());
   for (std::uint32_t mip = 0; mip < mip_count; ++mip) {
-    const VkDescriptorImageInfo src_info{
-        .imageView = mip == 0 ? targets.DepthView() : targets.HiZMipView(mip - 1),
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-    };
-    const VkDescriptorImageInfo dst_info{
-        .imageView = targets.HiZMipView(mip),
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-    };
-    const std::array<VkWriteDescriptorSet, 2> writes = {{
-        VkWriteDescriptorSet{
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstBinding = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            .pImageInfo = &src_info,
-        },
-        VkWriteDescriptorSet{
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstBinding = 1,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            .pImageInfo = &dst_info,
-        },
-    }};
-    vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_.Handle(), 0,
-                            std::span(writes.data(), writes.size()));
+    vkw::DescriptorWriter writer;
+    writer.SampledImage(0, mip == 0 ? targets.DepthView() : targets.HiZMipView(mip - 1))
+        .StorageImage(1, targets.HiZMipView(mip));
+    writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_.Handle(), 0);
     const std::uint32_t width = std::max(1U, extent.width >> mip);
     const std::uint32_t height = std::max(1U, extent.height >> mip);
     vkw::CmdDispatch(device, cmd, (width + 7U) / 8U, (height + 7U) / 8U);

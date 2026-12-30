@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "core/DeletionQueue.hpp"
 #include "gpu/BindlessResources.hpp"
-#include "gpu/DeletionQueue.hpp"
 #include "gpu/EnvironmentBaker.hpp"
 #include "gpu/MaterialTable.hpp"
 #include "gpu/Screenshot.hpp"

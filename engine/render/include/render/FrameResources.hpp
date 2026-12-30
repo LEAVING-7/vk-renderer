@@ -6,8 +6,8 @@
 #include <span>
 #include <vector>
 
+#include "core/DeletionQueue.hpp"
 #include "gpu/GpuCommon.hpp"
-#include "gpu/DeletionQueue.hpp"
 #include "render/PassLayouts.hpp"
 #include "render/ShaderLayout.hpp"
 #include "vkw/Allocator.hpp"

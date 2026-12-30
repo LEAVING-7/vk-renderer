@@ -6,10 +6,11 @@
 
 namespace vkr {
 
-// Retires GPU resources against FrameSync timeline values. The owner collects
-// the queue with the timeline's current completed value (e.g. each frame and
-// before shutdown); anything whose submission value has completed is destroyed
-// without stalling the device.
+// Retires resources against monotonic timeline values (e.g. a Vulkan frame
+// timeline semaphore). Independent of any GPU API: the owner collects the
+// queue with the timeline's current completed value (e.g. each frame and
+// before shutdown); anything whose submission value has completed is
+// destroyed without stalling.
 class DeletionQueue final {
  public:
   // Defers `deleter` until the timeline reaches `timeline_value`. Value 0

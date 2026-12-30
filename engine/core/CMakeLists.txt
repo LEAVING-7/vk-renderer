@@ -1,4 +1,4 @@
-add_library(vkr_core STATIC src/Log.cpp)
+add_library(vkr_core STATIC src/Log.cpp src/DeletionQueue.cpp)
 target_include_directories(vkr_core PUBLIC "${PROJECT_SOURCE_DIR}/engine/core/include")
 target_compile_features(vkr_core PUBLIC cxx_std_23)
 target_link_libraries(vkr_core PUBLIC glm vkwrap_volk)

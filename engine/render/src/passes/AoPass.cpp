@@ -3,9 +3,9 @@
 #include <array>
 
 #include "ao_frag_spv.h"
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "fullscreen_vert_spv.h"
+#include "gpu/GpuCommon.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/Pipeline.hpp"
 
@@ -31,26 +31,8 @@ void AoPass::Shutdown() { pipeline_.Reset(); }
 void AoPass::Record(VkCommandBuffer cmd, const vkw::Device &device, const RenderTargets &targets,
                     const FrameResources &resources, const BindlessResources &bindless,
                     std::uint32_t slot) {
-  const VkDescriptorImageInfo normal_info{.imageView = targets.GBufferView(1),
-                                          .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorImageInfo depth_info{.imageView = targets.DepthView(),
-                                         .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const std::array<VkWriteDescriptorSet, 2> writes = {{
-      VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstBinding = 1,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-          .pImageInfo = &normal_info,
-      },
-      VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstBinding = 4,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-          .pImageInfo = &depth_info,
-      },
-  }};
+  vkw::DescriptorWriter writer;
+  writer.SampledImage(1, targets.GBufferView(1)).SampledImage(4, targets.DepthView());
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {
       vkw::MakeColorAttachment(targets.AoView(), vkw::ClearColor(1.0F, 1.0F, 1.0F, 1.0F)),
   };
@@ -61,8 +43,7 @@ void AoPass::Record(VkCommandBuffer cmd, const vkw::Device &device, const Render
                             resources.FrameSet(slot));
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 2,
                             bindless.Set());
-  vkw::CmdPushDescriptors(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1,
-                          std::span(writes.data(), writes.size()));
+  writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 1);
   vkw::CmdDraw(device, cmd, 3, 1, 0, 0);
   vkw::CmdEndRendering(device, cmd);
 }

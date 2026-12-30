@@ -91,7 +91,7 @@ auto GpuContext::Init(Window &window, ScreenshotConfig &screenshot) -> bool {
 
 void GpuContext::Shutdown() {
   if (device_) {
-    device_->vkDeviceWaitIdle(device_.Handle());
+    device_.WaitIdle();
   }
   deletion_.Flush();
   if (bindless_.Set()) {

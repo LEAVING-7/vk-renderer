@@ -4,9 +4,9 @@
 #include <cstring>
 #include <memory>
 
-#include "gpu/GpuCommon.hpp"
 #include "core/Grow.hpp"
 #include "core/Log.hpp"
+#include "gpu/GpuCommon.hpp"
 
 namespace vkr {
 namespace {
@@ -33,7 +33,7 @@ auto FrameResources::Init(const vkw::Device &device, vkw::Allocator &allocator,
   }
   for (Slot &slot : slots_) {
     slot.frame_ubo = allocator.CreateBuffer(
-        HostBufferDesc(sizeof(FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
+        vkw::HostBufferDesc(sizeof(FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
     if (!slot.frame_ubo) {
       vkr::log::Error("failed to create frame uniform buffer");
       return false;
@@ -43,26 +43,15 @@ auto FrameResources::Init(const vkw::Device &device, vkw::Allocator &allocator,
       vkr::log::Error("failed to allocate frame descriptor set");
       return false;
     }
-    const VkDescriptorBufferInfo infos[3] = {
-        VkDescriptorBufferInfo{slot.frame_ubo.Handle(), offsetof(FrameUniforms, camera),
-                               sizeof(CameraUbo)},
-        VkDescriptorBufferInfo{slot.frame_ubo.Handle(), offsetof(FrameUniforms, frame),
-                               sizeof(FrameData)},
-        VkDescriptorBufferInfo{slot.frame_ubo.Handle(), offsetof(FrameUniforms, lighting),
-                               sizeof(LightingData)},
-    };
-    VkWriteDescriptorSet writes[3];
-    for (std::uint32_t binding = 0; binding < 3; ++binding) {
-      writes[binding] = VkWriteDescriptorSet{
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstSet = slot.frame_set.Handle(),
-          .dstBinding = binding,
-          .descriptorCount = 1,
-          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-          .pBufferInfo = &infos[binding],
-      };
-    }
-    slot.frame_set.Update(std::span(writes, 3));
+    vkw::DescriptorWriter writer;
+    writer
+        .UniformBuffer(0, slot.frame_ubo.Handle(), offsetof(FrameUniforms, camera),
+                       sizeof(CameraUbo))
+        .UniformBuffer(1, slot.frame_ubo.Handle(), offsetof(FrameUniforms, frame),
+                       sizeof(FrameData))
+        .UniformBuffer(2, slot.frame_ubo.Handle(), offsetof(FrameUniforms, lighting),
+                       sizeof(LightingData));
+    writer.Update(slot.frame_set);
   }
   initialized_ = true;
   return true;
@@ -124,7 +113,7 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
       }
     }
     slot.stats =
-        allocator.CreateBuffer(HostBufferDesc(count_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
+        allocator.CreateBuffer(vkw::HostBufferDesc(count_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
     if (!slot.stats || slot.stats.Mapped() == nullptr) {
       vkr::log::Error("failed to create frame stats readback buffer");
       return false;

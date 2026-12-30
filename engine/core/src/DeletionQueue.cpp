@@ -1,4 +1,4 @@
-#include "gpu/DeletionQueue.hpp"
+#include "core/DeletionQueue.hpp"
 
 #include <utility>
 

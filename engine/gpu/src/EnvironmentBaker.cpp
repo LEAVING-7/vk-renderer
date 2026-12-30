@@ -9,9 +9,9 @@
 #include "bake_dfg_frag_spv.h"
 #include "bake_irradiance_frag_spv.h"
 #include "bake_prefilter_frag_spv.h"
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
 #include "fullscreen_vert_spv.h"
+#include "gpu/GpuCommon.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/Pipeline.hpp"
 
@@ -189,8 +189,8 @@ auto EnvironmentBaker::Bake(const vkw::Device &device, vkw::Allocator &allocator
   }
 
   // 3. Build bake pipelines and descriptor set.
-  vkw::Buffer sh_buffer =
-      allocator.CreateBuffer(HostBufferDesc(sizeof(data.sh), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
+  vkw::Buffer sh_buffer = allocator.CreateBuffer(
+      vkw::HostBufferDesc(sizeof(data.sh), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
   if (!sh_buffer || !sh_buffer.Write(std::span<const glm::vec4>(data.sh))) {
     vkr::log::Error("failed to create environment SH buffer");
     ResetGpu();
@@ -230,25 +230,10 @@ auto EnvironmentBaker::Bake(const vkw::Device &device, vkw::Allocator &allocator
   if (!set) {
     return fail();
   }
-  const VkDescriptorImageInfo source_info{.sampler = equirect_sampler.Handle(),
-                                          .imageView = equirect_view.Handle(),
-                                          .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorBufferInfo sh_info{sh_buffer.Handle(), 0, sizeof(data.sh)};
-  const std::array<VkWriteDescriptorSet, 2> writes = {{
-      VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                           .dstSet = set.Handle(),
-                           .dstBinding = 0,
-                           .descriptorCount = 1,
-                           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                           .pImageInfo = &source_info},
-      VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                           .dstSet = set.Handle(),
-                           .dstBinding = 1,
-                           .descriptorCount = 1,
-                           .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                           .pBufferInfo = &sh_info},
-  }};
-  set.Update(writes);
+  vkw::DescriptorWriter writer;
+  writer.CombinedImageSampler(0, equirect_view.Handle(), equirect_sampler.Handle())
+      .UniformBuffer(1, sh_buffer.Handle(), 0, sizeof(data.sh));
+  writer.Update(set);
 
   vkw::PipelineLayout pipeline_layout;
   const VkDescriptorSetLayout bake_set_layout = layout.Handle();

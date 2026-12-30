@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
-#include "gpu/GpuCommon.hpp"
 #include "core/Log.hpp"
+#include "gpu/GpuCommon.hpp"
 
 namespace vkr {
 
@@ -14,7 +14,7 @@ auto MaterialTable::Init(vkw::Allocator &allocator) -> bool {
   Shutdown();
   const VkDeviceSize bytes =
       static_cast<VkDeviceSize>(kMaxMaterials) * static_cast<VkDeviceSize>(sizeof(MaterialData));
-  buffer_ = allocator.CreateBuffer(HostBufferDesc(
+  buffer_ = allocator.CreateBuffer(vkw::HostBufferDesc(
       bytes, VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
   if (!buffer_ || buffer_.Mapped() == nullptr || buffer_.Address() == 0) {
     vkr::log::Error("failed to create global material table buffer");

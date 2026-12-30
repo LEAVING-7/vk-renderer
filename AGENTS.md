@@ -28,8 +28,8 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
 ```
 
 - `vkr_core`：`Log`、`MathUtil`、`Handle`（带 generation 的句柄表）、`RangeAllocator`
-  （对齐区间分配/释放/合并，高水位增长不移动存活区间）、`Stats`
-  （`FrameStats` / `PassTimings`）。
+  （对齐区间分配/释放/合并，高水位增长不移动存活区间）、`DeletionQueue`（按 timeline
+  延迟销毁，不依赖 Vulkan）、`Stats`（`FrameStats` / `PassTimings`）。
 - `vkr_platform`：`App`/`CreateApp` 抽象应用接口与 `SdlEntry.cpp`（唯一
   `SDL_MAIN_USE_CALLBACKS` 入口，负责 `SDL_Init(SDL_INIT_VIDEO)` 和四个 SDL 回调转发；
   CMake 的 `vkr_add_app` 把该入口 TU 一并编入应用可执行文件）、`Window`（SDL 窗口与
@@ -40,10 +40,14 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
   （含 `KHR_lights_punctual` 光源模板）、`TextureLoader`、`EnvironmentBaker`（程序化环境
   与 SH9，纯 CPU）。不依赖 Vulkan 对象/GPU 库。
 - `vkr_gpu`：`GpuContext`（实例/设备/表面/分配器/上传器 + 全局 bindless 与材质表 +
-  IBL 预计算 + 删除队列）、`FrameLoop`（swapchain、FrameSync、命令池）、
-  `DeletionQueue`（按 timeline 延迟销毁）、`BindlessResources`/`SlotPool`、
-  `GpuProfiler`、`EnvironmentBaker`（GPU 烘焙）、`MaterialTable`（全局 BDA 材质表）、
-  `Screenshot`（截图层配置）、`GpuCommon`（格式常量/HostBufferDesc）。
+  IBL 预计算 + 删除队列）、`GpuProfiler`（基于 `vkw::TimestampQueryPool` 统计
+  `PassTimings`）、`EnvironmentBaker`（GPU 烘焙）、`MaterialTable`（全局 BDA 材质表）、
+  `Screenshot`（截图层配置）、`GpuCommon`（渲染格式常量与 `vkw::HostBufferDesc` 使用）；
+  `core/DeletionQueue.hpp` 按 timeline 延迟销毁；`FrameLoop`、
+  `BindlessResources`/`SlotPool`、`TimestampQueryPool`、
+  `DescriptorSetLayoutBuilder`/`DescriptorWriter`、命令缓冲/indirect count/fill buffer、
+  `Device::WaitIdle/FormatProperties/Features` 等通用 Vulkan 设施已收敛到
+  `third_party/vkwrap`，`vkr_gpu` 只保留类型 alias 与引擎语义封装。
 - `vkr_render`：只依赖 `gpu` / `asset` 数据类型 / `core`，**不依赖 SDL、world、编辑器**：
   - `RenderWorld`：渲染器侧场景，提供 `CreateMesh` / `CreateMaterial` /
     `CreateTexture` / `AddInstance` / `Remove` / `AddLight` 等句柄 API；内部维护共享
@@ -120,7 +124,7 @@ SDL 回调集中在 `engine/platform/src/SdlEntry.cpp`，由 CMake `vkr_add_app(
 
 | 路径 | 上游 | 版本 |
 | --- | --- | --- |
-| `third_party/vkwrap` | `https://github.com/LEAVING-7/vkwrap.git` | `7bcaa3b`（main） |
+| `third_party/vkwrap` | `https://github.com/LEAVING-7/vkwrap.git` | `47650f0`（main） |
 | `third_party/SDL` | `https://github.com/libsdl-org/SDL.git` | `release-3.4.22`（`4efb4a0`） |
 | `third_party/cgltf` | `https://github.com/jkuhlmann/cgltf.git` | `85cd623` |
 | `third_party/glm` | `https://github.com/g-truc/glm.git` | `6f14f47`（GLM 1.0 系） |
@@ -247,10 +251,11 @@ cmake/
   VkrHelpers.cmake    DLL 复制、vkr_add_app（共享 SDL 入口）与 vkr_embed_spirv
 engine/
   CMakeLists.txt  按依赖顺序 add_subdirectory 各引擎模块；各模块目录自带 CMakeLists.txt
-  core/       include/core/{Log,MathUtil,Handle,Stats,Grow,RangeAllocator}.hpp, src/Log.cpp
+  core/       include/core/{Log,MathUtil,Handle,Stats,Grow,RangeAllocator,DeletionQueue}.hpp,
+              src/{Log,DeletionQueue}.cpp
   platform/   include/platform/{App,Window,FileMapping}.hpp, src/SdlEntry.cpp 等
-  gpu/        GpuContext/FrameLoop/DeletionQueue/BindlessResources/SlotPool/GpuProfiler/
-              EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
+  gpu/        GpuContext/GpuProfiler/EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
+              （FrameLoop/BindlessResources 头文件为 vkwrap 类型 alias）
   asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
   render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
               FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa/
@@ -281,6 +286,15 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 ## 实现要点
 
+- **vkwrap 通用设施**：`vkw::FrameLoop`（swapchain + FrameSync + 每槽位命令缓冲）、
+  `vkw::BindlessResources`（五类 bindless 数组 + 代际句柄，底层 `vkw::SlotPool`）、
+  `vkw::TimestampQueryPool`、
+  `vkw::HostBufferDesc`、`vkw::Allocator::CanUploadHostCopy`、
+  `vkw::DescriptorSetLayoutBuilder`/`vkw::DescriptorWriter`（push descriptor / set update）、
+  `vkw::CmdReset/Begin/EndCommandBuffer`、`CmdDrawIndexedIndirectCount`、`CmdFillBuffer`、
+  `vkw::Device::WaitIdle/FormatProperties/SupportsFormatFeatures/Features` 及
+  `vkw::FrameSync::CompletedValue`/`vkw::Uploader::CompletedValue` 均位于 vkwrap 子模块，
+  渲染器与引擎各模块直接复用，不再保留本地 Vulkan 实现。
 - **模块依赖与组合根**：`Renderer` 只认 `RenderWorld` 和 `RenderView`/`FrameInput`，
   不再持有场景指针、不依赖 SDL/ImGui/world。`runtime::Engine` 持有窗口/GPU/资产/ECS
   世界/渲染世界/渲染器/动画/TransformSystem/RenderSync，实现固定步长模拟（`fixed_step_`
