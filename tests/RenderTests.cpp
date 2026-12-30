@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "render/DrawList.hpp"
+#include "render/LightClusters.hpp"
 #include "render/RenderTypes.hpp"
 #include "render/RenderWorld.hpp"
 #include "render/ShadowCascades.hpp"
@@ -38,6 +39,30 @@ auto MakeMeshDesc(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &ind
 }
 
 }  // namespace
+
+TEST_CASE("LightClusterGridFitsViewportAndCapacity") {
+  const LightClusterGrid hd = ChooseLightClusterGrid(1280, 720);
+  CHECK(hd.tile_size == 32U);
+  CHECK(hd.tiles_x == 40U);
+  CHECK(hd.tiles_y == 23U);
+  CHECK(hd.slices == kClusterDepthSlices);
+  CHECK(hd.cluster_count == hd.tiles_x * hd.tiles_y * hd.slices);
+  CHECK(hd.cluster_count <= kClusterMaxCount);
+
+  const LightClusterGrid uhd = ChooseLightClusterGrid(3840, 2160);
+  CHECK(uhd.cluster_count <= kClusterMaxCount);
+  CHECK(uhd.tile_size > hd.tile_size);
+  CHECK(uhd.tiles_x * uhd.tile_size >= 3840U);
+  CHECK(uhd.tiles_y * uhd.tile_size >= 2160U);
+
+  const LightClusterGrid tiny = ChooseLightClusterGrid(1, 1);
+  CHECK(tiny.tiles_x == 1U);
+  CHECK(tiny.tiles_y == 1U);
+  CHECK(tiny.cluster_count == kClusterDepthSlices);
+  CHECK(kLightClusterBufferBytes
+        == static_cast<std::size_t>(kClusterMaxCount) * (kClusterMaxLights + 1U)
+               * sizeof(std::uint32_t));
+}
 
 TEST_CASE("TaaJitterProjectionShiftsNdcBySubpixelOffset") {
   const float width = 1280.0F;

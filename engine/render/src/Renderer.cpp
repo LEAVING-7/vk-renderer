@@ -10,6 +10,7 @@
 #include "core/Log.hpp"
 #include "core/MathUtil.hpp"
 #include "gpu/GpuCommon.hpp"
+#include "render/LightClusters.hpp"
 #include "render/ShaderLayout.hpp"
 #include "render/Taa.hpp"
 #include "vkw/Commands.hpp"
@@ -59,6 +60,10 @@ auto Renderer::Init(RenderWorld &world, VkExtent2D initial_extent, bool vsync) -
     return false;
   }
   if (!hiz_pass_.Init(device_)) {
+    Shutdown();
+    return false;
+  }
+  if (!light_cluster_pass_.Init(device_, layouts_)) {
     Shutdown();
     return false;
   }
@@ -396,6 +401,9 @@ auto Renderer::Render(FrameInput &input) -> Result {
   }
 
   const VkExtent2D extent = frame_loop_.Extent();
+  const LightClusterGrid cluster_grid = ChooseLightClusterGrid(extent.width, extent.height);
+  const bool clusters_active = settings.clustered_lights && world_->LightCount() > 0
+                               && world_->ClusterAddress(frame.slot) != 0;
   const bool taa_active = settings.taa_enabled && settings.debug_mode == 0;
   glm::mat4 render_projection = input.view.projection;
   glm::vec2 jitter_px(0.0F);
@@ -454,6 +462,11 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.instance_table = world_->InstanceAddress(frame.slot);
   frame_data.light_table = world_->LightAddress(frame.slot);
   frame_data.light_count = world_->LightCount();
+  frame_data.cluster_data = clusters_active ? world_->ClusterAddress(frame.slot) : 0U;
+  frame_data.cluster_params[0] = static_cast<float>(cluster_grid.tiles_x);
+  frame_data.cluster_params[1] = static_cast<float>(cluster_grid.tiles_y);
+  frame_data.cluster_params[2] = static_cast<float>(cluster_grid.slices);
+  frame_data.cluster_params[3] = static_cast<float>(cluster_grid.tile_size);
   const glm::mat4 prev_taa_view_proj = taa_history_valid_ ? prev_taa_view_proj_ : glm::mat4(1.0F);
   std::memcpy(frame_data.prev_view_proj, glm::value_ptr(prev_taa_view_proj),
               sizeof(frame_data.prev_view_proj));
@@ -487,11 +500,24 @@ auto Renderer::Render(FrameInput &input) -> Result {
 
   RecordInterFrameBarriers(cmd);
 
+  if (clusters_active) {
+    light_cluster_pass_.Record(cmd, device_, frame_resources_, frame.slot,
+                               cluster_grid.cluster_count);
+    // The lighting and transparent fragment shaders read the cluster grid
+    // through its buffer device address.
+    vkw::CmdBufferBarrier(device_, cmd, world_->ClusterBuffer(frame.slot),
+                          vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite,
+                          vkw::stage::kFragmentShader, vkw::access::kShaderStorageRead);
+  }
+
   profiler_.Write(cmd, frame.slot, 0, device_);
+  const bool shadow_active = settings.shadow_enabled || settings.debug_mode == 6;
+  RenderSettings cull_settings = settings;
+  cull_settings.shadow_enabled = shadow_active;
   cull_pass_.RecordFrustum(cmd, device_, frame_resources_, frame.slot, *world_, draw_list_,
-                           settings, !use_occlusion);
+                           cull_settings, !use_occlusion);
   profiler_.Write(cmd, frame.slot, 1, device_);
-  if (settings.shadow_enabled) {
+  if (shadow_active) {
     shadow_pass_.Record(cmd, device_, frame_resources_, context_.Bindless(), *world_, frame.slot,
                         cascades.light_view_proj);
     // Shadow depth writes must be visible to fragment-stage sampling in
@@ -592,8 +618,9 @@ auto Renderer::Render(FrameInput &input) -> Result {
 
   vkw::CmdTransitionSwapchainToGeneral(device_, cmd, frame_loop_.Swapchain().Image());
   tonemap_pass_.Record(cmd, device_, extent, scene_view, targets_.BloomView(0),
-                       post_sampler_.Handle(), frame_loop_.Swapchain().ImageView(),
-                       frame_resources_, context_.Bindless(), frame.slot);
+                       post_sampler_.Handle(), shadow_pass_.ArrayView(),
+                       frame_loop_.Swapchain().ImageView(), frame_resources_, context_.Bindless(),
+                       frame.slot);
   // Tonemap -> overlay: the same swapchain image is read/written by the UI.
   vkw::CmdImageBarrier(device_, cmd, frame_loop_.Swapchain().Image(), VK_IMAGE_ASPECT_COLOR_BIT,
                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -687,6 +714,7 @@ void Renderer::Shutdown() {
   post_sampler_.Reset();
   ao_pass_.Shutdown();
   gbuffer_pass_.Shutdown();
+  light_cluster_pass_.Shutdown();
   hiz_pass_.Shutdown();
   shadow_pass_.Shutdown();
   cull_pass_.Shutdown();

@@ -34,6 +34,8 @@ struct RenderSettings {
   // Temporal anti-aliasing (Halton projection jitter + history reprojection).
   bool taa_enabled = true;
   float taa_blend = 0.1F;  // current-frame weight in the history blend (0.01..1)
+  // Clustered local-light assignment (off = brute-force reference path).
+  bool clustered_lights = true;
   // Turntable: slowly orbits the camera azimuth in Orbit mode.
   bool auto_rotate = false;
   float rotate_speed = 30.0F;  // degrees per second

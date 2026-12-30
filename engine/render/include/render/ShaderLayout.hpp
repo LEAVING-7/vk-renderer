@@ -44,9 +44,12 @@ struct FrameData {
   float prev_view_proj[16] = {};
   // x: history valid (0/1), y: current-frame blend weight, z/w: unused
   float taa_params[4] = {};
+  std::uint64_t cluster_data = 0;  // frame slot light cluster grid device address
+  // x: tiles_x, y: tiles_y, z: depth slices, w: tile size in pixels
+  alignas(16) float cluster_params[4] = {};
 };
 
-static_assert(sizeof(FrameData) == 208);
+static_assert(sizeof(FrameData) == 240);
 static_assert(offsetof(FrameData, env2_indices) == 64);
 static_assert(offsetof(FrameData, material_table) == 80);
 static_assert(offsetof(FrameData, instance_table) == 88);
@@ -55,6 +58,8 @@ static_assert(offsetof(FrameData, light_count) == 104);
 static_assert(offsetof(FrameData, post_params) == 112);
 static_assert(offsetof(FrameData, prev_view_proj) == 128);
 static_assert(offsetof(FrameData, taa_params) == 192);
+static_assert(offsetof(FrameData, cluster_data) == 208);
+static_assert(offsetof(FrameData, cluster_params) == 224);
 
 // GLSL layout mirror of one local light (point/spot, 64 bytes), addressed by
 // buffer device address from FrameData::light_table.

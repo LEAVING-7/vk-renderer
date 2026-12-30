@@ -99,8 +99,8 @@ void main() {
     const vec3 base_attenuation = vec3(1.0) - clearcoat * cc_fresnel;
     vec3 color = (base_attenuation * (diffuse + specular) + clearcoat * clearcoat_spec) *
                  lighting.light_color.rgb * n_dot_l * shadow;
-    color += EvaluateLocalLights(world_pos, normal, view_dir, base, metallic, roughness, f0,
-                                 clearcoat, clearcoat_roughness);
+    color += EvaluateLocalLights(world_pos, view_pos, normal, view_dir, base, metallic, roughness,
+                                 f0, clearcoat, clearcoat_roughness);
 
     // Formal split-sum IBL: SH9 irradiance cubemap + GGX prefiltered cubemap +
     // DFG LUT with multiple-scattering energy compensation.

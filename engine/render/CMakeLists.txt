@@ -13,6 +13,7 @@ add_library(vkr_render STATIC
     src/passes/CullPass.cpp
     src/passes/GBufferPass.cpp
     src/passes/HiZPass.cpp
+    src/passes/LightClusterPass.cpp
     src/passes/LightingPass.cpp
     src/passes/ShadowPass.cpp
     src/passes/SkyPass.cpp
@@ -28,6 +29,7 @@ vkr_embed_spirv(vkr_render "${CMAKE_BINARY_DIR}/generated/render"
     passes/bloom_downsample.frag
     passes/bloom_prefilter.frag
     passes/bloom_upsample.frag
+    passes/cluster_build.comp
     passes/cull_frustum.comp
     passes/cull_occlusion.comp
     passes/cull_previous.comp

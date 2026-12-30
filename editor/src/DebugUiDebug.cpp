@@ -143,6 +143,7 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     ImGui::TextUnformatted("No directional light entity.");
   }
   ImGui::Text("%zu point, %zu spot lights (add in Scene window)", point_lights, spot_lights);
+  ImGui::Checkbox("Clustered local lights", &context.settings->clustered_lights);
   ImGui::SliderFloat("exposure", &context.settings->exposure, 0.05F, 4.0F, "%.2f");
   ImGui::SliderFloat("env intensity", &context.settings->env_intensity, 0.0F, 3.0F, "%.2f");
   ImGui::Separator();
@@ -174,8 +175,9 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
   } else {
     ImGui::TextUnformatted("wireframe: pipeline creation failed");
   }
-  static constexpr const char *kDebugViewNames[] = {"Lit (PBR)", "Base color", "World normals",
-                                                    "Metallic",  "Roughness",  "Checker"};
+  static constexpr const char *kDebugViewNames[] = {"Lit (PBR)",      "Base color", "World normals",
+                                                    "Metallic",       "Roughness",  "Checker",
+                                                    "Shadow cascades"};
   ImGui::SetNextItemWidth(190.0F);
   ImGui::Combo("Debug view", &settings.debug_mode, kDebugViewNames, IM_ARRAYSIZE(kDebugViewNames));
   ImGui::SetNextItemWidth(190.0F);

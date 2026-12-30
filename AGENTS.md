@@ -211,11 +211,12 @@ cmake --build --preset win-mingw-release
 - `--frames <N>`：提交并呈现 N 帧后正常退出；缺省或 `0` 表示持续运行到窗口关闭或按 ESC。
 - `--no-ui`：隐藏 ImGui 调试界面（F1 也可切换）。
 - `--fps`：启动时即切入 FPS 自由飞行相机（运行时也可用调试窗口单选或 `C` 键切换）。
-- `--debug-view <0-5>`：初始调试显示模式（0 光照 PBR / 1 基色 / 2 世界法线 / 3 金属度 /
-  4 粗糙度 / 5 世界空间棋盘格），也可在调试窗口切换。
+- `--debug-view <0-6>`：初始调试显示模式（0 光照 PBR / 1 基色 / 2 世界法线 / 3 金属度 /
+  4 粗糙度 / 5 世界空间棋盘格 / 6 三级阴影贴图分栏），也可在调试窗口切换。
 - `--turntable`：启动即开启轨道模式自动旋转（转盘展示）。
 - `--no-shadows`：禁用方向光级联阴影（默认开启，调试窗口也可切换）。
 - `--no-taa`：禁用 TAA（默认开启，调试窗口也可切换）。
+- `--no-clustered-lights`：禁用局部光源 Cluster 分配，退回全量遍历的参考路径（默认开启 Cluster，调试窗口也可切换）。
 - `--occlusion`：启动时开启两阶段 Hi-Z 遮挡剔除（默认关闭，调试窗口也可切换）。
 - `--anim-time <sec>`：启动时把首个动画定位到指定时间（静态姿势验证用）。
 - `--capture`：等所有 pending mesh 上传完成（`RenderWorld::HasPendingMeshUploads()`
@@ -248,9 +249,10 @@ engine/
               EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
   asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
   render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
-              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa
+              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa/
+              LightClusters
               include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
-              Ao/Lighting/Sky/Transparent/Taa/Bloom/Tonemap）
+              Ao/LightCluster/Lighting/Sky/Transparent/Taa/Bloom/Tonemap）
   world/      Components/World/Transform/TransformSystem/RenderSync/Serialization/
               SceneFormat/SceneSchema
   animation/  AnimationSystem
@@ -264,10 +266,10 @@ schemas/      vkrscene.schema.json（入库的 JSON Schema，测试校验与生�
 assets/       animated_cube 示例模型（cube.gltf / cube.bin）
 shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
-              material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl
+              material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl、cluster.glsl
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
-              shadow/gbuffer/ao/lighting/sky/forward/highlight/taa/bloom/tonemap 与
-              bake_irradiance/prefilter/dfg + fullscreen.vert
+              cluster_build.comp、shadow/gbuffer/ao/lighting/sky/forward/highlight/taa/bloom/
+              tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
 third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze / doctest 子模块
 tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 ```
@@ -322,7 +324,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   （`core/Grow.hpp::GrowCapacity`，最小 64）。只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
 - **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
   （depth/GBuffer/HDR/shadow/AO/Bloom/TAA history/Hi-Z）；各 pass 之间的 barrier 统一在
-  `Renderer::Record` 系列函数里书写：Cull→Shadow（cull args/count buffer 的 compute write →
+  `Renderer::Record` 系列函数里书写：LightCluster（cluster grid compute write→fragment
+  storage read）、Cull→Shadow（cull args/count buffer 的 compute write →
   `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
   Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
   Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
@@ -336,7 +339,7 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   - Set 1 Pass（**push descriptors**，所有 pass 共用布局：binding 0-4 GBuffer RT0-3 +
     depth，5 级联阴影 `sampler2DArrayShadow`，6 HDR 采样，7 AO，8 为 occlusion cull
     使用的 Hi-Z 采样，9 为 Bloom/Tonemap 的 `sampler2D` 采样，10 为 TAA history 的
-    `sampler2D` 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
+    `sampler2D` 采样，11 为阴影级联调试视图的 `texture2DArray` 采样）；compute culling 使用自己的 pipeline layout（复用 Frame/Pass
     两个 set layout，compute push constant range 64 字节，不绑定 set 2）。
   - Set 2 Bindless（sampled 2D images[1024]、storage images[64]、storage buffers[64]、
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
@@ -347,14 +350,17 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     与 `taa_params`（history 有效标志、当前帧混合权重、当前 NDC jitter 补偿）；
     局部光源使用每帧槽位双缓冲
     host-visible SSBO（最多 256 个 `GpuLightData` × 64 字节），每帧 `UploadLights(slot)`
-    打包点光/聚光并在 `FrameData.light_table`/`light_count` 中传递；方向光单独保留在
+    打包点光/聚光并在 `FrameData.light_table`/`light_count` 中传递；每槽位还有一份设备本地
+    clustered light grid buffer（固定容量 32768 cluster × 33 word，通过 BDA 写入
+    `FrameData.cluster_data`，网格参数在 `cluster_params`）；方向光单独保留在
     `LightingData` 中供 CSM 使用。`RenderWorld` 持有按稳定
     object ID 索引的持久化 object buffer（每槽位 `InstanceData` + `CullItem`，双缓冲
     per-frame 写入）以及两份 ping-pong 可见性 buffer，同样通过 BDA 访问。每槽位的三套
     indirect args/count buffer（frustum/shadow、occlusion phase 2、previous-visible
     phase 1）与 stats 读回 buffer 由 `FrameResources` 按容量延迟回收重建；count/args
     通过 push constant 中的设备地址写入。不再有 set 3 或顶点实例属性。
-- **渲染顺序**：`Cull (compute 视锥/阴影剔除) → Shadow (3 级联，逐级联列表) → [Hi-Z
+- **渲染顺序**：`LightCluster (compute 局部光源聚簇网格) → Cull (compute 视锥/阴影剔除) →
+  Shadow (3 级联，逐级联列表) → [Hi-Z
   开启时: Phase1 (上一帧可见集合写 GBuffer+depth) → Hi-Z → OcclusionCull → Phase2 (补画
   新可见物体)] → GBuffer → AO → Lighting → Sky → Transparent + Highlight → TAA → Bloom →
   Tonemap → Overlay → Capture → Present`。线框模式或关闭 Hi-Z occlusion 时单次 GBuffer 直接清写深度；
@@ -394,9 +400,16 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     效果），与材质 occlusion 纹理（若 glTF 提供）共同作用。
   - 光照/透明共用 `shaders/common/brdf_core.glsl` / `brdf.glsl`：GGX + height-correlated
     Smith、漫反射乘 `1-F`、clearcoat 按 Fresnel 衰减底层、IBL split-sum + 多散射能量补偿。
-    `shaders/common/lighting.glsl::EvaluateLocalLights` 遍历 `frame.light_table` 中的点光
+    `shaders/common/lighting.glsl::EvaluateLocalLights` 在默认路径通过
+    `shaders/common/cluster.glsl` 按像素与视深定位 cluster 并只遍历该 cluster 的点光
     （`1/d²` + 平滑距离窗）与聚光（额外内/外锥 smoothstep），在 lighting.frag 与
-    forward.frag 中与方向光一起累加；当前不做局部光源阴影，clustered 分配留待后续。
+    forward.frag 中与方向光一起累加。Cluster 网格由 `LightClusterPass` +
+    `cluster_build.comp` 每帧从相机与光源生成：`LightClusters.hpp` 选择 32px tile、24 个
+    对数视深 slice（总 cluster 数上限 32768，超大视口自动放大 tile），每个 cluster 存
+    最多 32 个光源索引，超出时写 sentinel 并让该 cluster 回退全量遍历；聚光（外锥 < 90°）
+    还会做保守的 cone-vs-AABB 测试（背面半空间 early-out + 轴向/径向区间上界），剔除
+    在 range 球内但完全落在锥外的 cluster；关闭 `clustered_lights` /
+    `--no-clustered-lights` 或 buffer 不可用时也回退全量遍历。当前仍不做局部光源阴影。
   - IBL 环境在 `GpuContext::Init` 中由 `gpu/EnvironmentBaker` 烘焙一次：程序化 studio
     equirect → SH9 辐照度 cubemap（32²）+ GGX 预滤波 cubemap（128², 6 mip）+ DFG LUT
     （128²），全部注册到 bindless。
@@ -427,7 +440,10 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   - Tonemap 对 UNORM swapchain 做 ACES + linear→sRGB 编码（debug 视图仅做 sRGB 编码），
     其 HDR 采样来自 TAA 结果或原始 HDR；清屏色在 CPU 侧 sRGB→linear 后传入，保证最终
     显示色一致。lighting/AO 的像素→NDC 重建使用 Vulkan 约定（framebuffer 行 0 对应
-    NDC y = -1，`ndc.y = 2*(py+0.5)/height - 1`）。
+    NDC y = -1，`ndc.y = 2*(py+0.5)/height - 1`）。debug view 6（Shadow cascades）
+    在 Tonemap 中通过 binding 11 的 `texture2DArray` 读取三级联原始深度并横向三等分显示
+    （反转深度并 `pow(..., 0.3)` 增强对比、按级联着色，跳过 TAA/Bloom；即使关闭阴影也会
+    强制渲染阴影 pass）。
 - **上传**：单层 mip0 优先 `vkw::UploadImageDataHostCopy`（不可用时回退 staging），
   KTX2 多 mip staging 按 offset 直接写入、无 `concat`；纹理上传仅在帧前
   `RenderWorld::Commit` 中 flush（不等待），帧提交通过 timeline semaphore 等待上传器，
@@ -441,7 +457,7 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `Action` 和指针状态，`Application`/sample 消费映射结果驱动相机。`DebugUi::Init`
   后有一个 warm-up UI 帧，保证第一帧（包括 `--capture`）就能显示完整窗口。调试窗口
   提供 “Hi-Z occlusion cull”、Sky background / sky intensity、Bloom / threshold /
-  intensity、TAA / TAA blend 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
+  intensity、TAA / TAA blend、Clustered local lights 开关；Perf 窗口显示 Cull 与 Hi-Z 等 pass 计时，Debug
   窗口显示资产/实体/顶点统计与 GPU 可见 draw calls/triangles；Scene 窗口提供
   Add instance、Add point light / Add spot light、实体树和资产 unload 按钮；Inspector
   编辑实体组件（含点光/聚光颜色、强度、范围与锥角）。
@@ -469,9 +485,10 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `AssetId` 仍是路径哈希，`RequestLoad` 异步加载不可取消；当前 `AssetRegistry` 加载原始
   glTF 并在 worker 线程解码纹理，`ModelData` 尚未 cook。几何已支持增量预算上传和 GPU
   后释放 CPU 副本。
-- [ ] **Clustered lighting / 局部光源阴影**：点光源与聚光灯直接光照已实现（每帧槽位
-  SSBO + `shaders/common/lighting.glsl` 全量循环，`PointLight`/`SpotLight` 经 `RenderSync`
-  同步，最多 256 盏）；后续改为 clustered/tiled 分配，并增加点光立方阴影与聚光阴影贴图。
+- [ ] **局部光源阴影 / Clustered 进阶**：点光源与聚光灯直接光照已使用 3D clustered 网格
+  分配（`LightClusterPass` + `cluster.glsl`，每帧槽位 SSBO + 固定 cluster grid buffer，
+  `PointLight`/`SpotLight` 经 `RenderSync` 同步，最多 256 盏）；后续增加点光立方阴影与
+  聚光阴影贴图，并可按需细化簇（可配置 tile/slice、更紧的 cone-AABB 判定）。
 - [ ] **TAA 动态/透明 motion vector · 自动曝光**：TAA 已实现相机 reprojection、邻域裁剪
   与 edge-preserving 深度 disocclusion，但动态物体与透明尚无逐物体 motion vector；
   独立自动曝光 pass 尚未实现，曝光仍由 `RenderSettings::exposure` 手动传入并在 tonemap
@@ -497,13 +514,13 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 - **自动化测试**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
   `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`）并通过 CTest 运行（World/TransformSystem/
-  序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/TAA jitter/slot 复用/
-  资产路径与动画暂停行为）；可用
+  序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/TAA jitter/LightCluster 网格
+  配置/slot 复用/资产路径与动画暂停行为）；可用
   `ctest --test-dir build/<preset> --output-on-failure` 或 `build/.../tests/vkr_tests.exe`
   直接运行。
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
   synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、
-  `--no-taa`、多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize
-  路径都应在 validation 下无错误、退出无对象泄漏。
+  `--no-taa`、`--no-clustered-lights`、多模型 `--add-model`、`--scene`/`--save-scene`、
+  `--occlusion` 和 resize 路径都应在 validation 下无错误、退出无对象泄漏。
 - **画面回归**：重构前基线截图保存在本地临时目录用于像素对比；相机组件由 glTF 矩阵
   提取 TRS 驱动，初始视角与旧版存在亚像素数值差异，属于预期。

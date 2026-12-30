@@ -71,11 +71,12 @@ auto Application::Init() -> platform::AppResult {
   }
   World &world = engine_.World();
   RenderSettings &settings = engine_.Settings();
-  settings.debug_mode = std::clamp(options_.debug_view, 0, 5);
+  settings.debug_mode = std::clamp(options_.debug_view, 0, 6);
   settings.auto_rotate = options_.auto_rotate;
   settings.shadow_enabled = options_.shadow_enabled;
   settings.occlusion_culling = options_.occlusion_culling;
   settings.taa_enabled = options_.taa_enabled;
+  settings.clustered_lights = options_.clustered_lights;
   settings.capture_screenshot = options_.capture_screenshot;
 
   if (!options_.scene_path.empty()) {

@@ -34,6 +34,28 @@ void main() {
     const ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(hdr_target, pixel, 0).rgb;
     const int debug_mode = int(frame.misc.z + 0.5);
+    if (debug_mode == 6) {
+        // Shadow cascade debug view: three vertical panels showing the raw
+        // orthographic depth map of cascade 0/1/2 (white = cleared/far).
+        const ivec3 shadow_size = textureSize(shadow_depth_texture, 0);
+        const float scaled_x = (float(pixel.x) + 0.5) * 3.0 / frame.viewport_size.x;
+        const int cascade = clamp(int(scaled_x), 0, 2);
+        const float local_u = clamp(scaled_x - float(cascade), 0.0, 0.999999);
+        const float local_v = (float(pixel.y) + 0.5) / frame.viewport_size.y;
+        const ivec2 shadow_pixel =
+            clamp(ivec2(local_u * float(shadow_size.x), local_v * float(shadow_size.y)),
+                  ivec2(0), shadow_size.xy - ivec2(1));
+        const float depth =
+            texelFetch(shadow_depth_texture, ivec3(shadow_pixel, cascade), 0).r;
+        // Cleared background depth is 1.0; invert and compress so casters stand
+        // out brightly, with a per-cascade tint for the three panels.
+        const float display = pow(clamp(1.0 - depth, 0.0, 1.0), 0.3);
+        const vec3 tint = cascade == 0   ? vec3(1.0, 0.35, 0.25)
+                          : cascade == 1 ? vec3(0.3, 1.0, 0.35)
+                                         : vec3(0.3, 0.55, 1.0);
+        out_color = vec4(LinearToSrgb(vec3(display) * tint), 1.0);
+        return;
+    }
     if (debug_mode != 0) {
         out_color = vec4(LinearToSrgb(color), 1.0);
         return;

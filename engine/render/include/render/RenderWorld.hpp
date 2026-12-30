@@ -49,9 +49,13 @@ struct GpuTexture {
 };
 
 struct MeshTag {};
+
 struct MaterialTag {};
+
 struct TextureTag {};
+
 struct InstanceTag {};
+
 struct LightTag {};
 
 using MeshHandle = Handle<MeshTag>;
@@ -172,8 +176,10 @@ class RenderWorld final {
 
   // --- Lights -------------------------------------------------------------
   // Local lights (point/spot) are packed into a per-frame-slot SSBO addressed
-  // through FrameData::light_table; directional lights feed the CSM path and
-  // PrimaryLight() returns the first active directional light.
+  // through FrameData::light_table and clustered per (screen tile, log depth
+  // slice) in the per-slot cluster grid buffer at FrameData::cluster_data;
+  // directional lights feed the CSM path and PrimaryLight() returns the first
+  // active directional light.
   static constexpr std::uint32_t kMaxLocalLights = 256;
 
   auto AddLight(const LightDesc &desc) -> LightHandle;
@@ -181,19 +187,35 @@ class RenderWorld final {
   void RemoveLight(LightHandle handle);
   [[nodiscard]]
   auto PrimaryLight() const -> const LightDesc &;
+
   [[nodiscard]]
   auto LightCount() const -> std::uint32_t {
     return local_light_count_;
   }
+
   [[nodiscard]]
   auto LightAddress(std::uint32_t slot) const -> std::uint64_t {
     return slot < kFrameSlots && light_buffers_[slot]
                ? static_cast<std::uint64_t>(light_buffers_[slot].Address())
                : 0U;
   }
+
   // Packs the active point/spot lights into the given frame slot's buffer and
   // flushes host writes. Call after the slot's previous submission retired.
   auto UploadLights(std::uint32_t slot) -> bool;
+
+  [[nodiscard]]
+  auto ClusterAddress(std::uint32_t slot) const -> std::uint64_t {
+    return slot < kFrameSlots && cluster_buffers_[slot]
+               ? static_cast<std::uint64_t>(cluster_buffers_[slot].Address())
+               : 0U;
+  }
+
+  [[nodiscard]]
+  auto ClusterBuffer(std::uint32_t slot) const -> VkBuffer {
+    return slot < kFrameSlots && cluster_buffers_[slot] ? cluster_buffers_[slot].Handle()
+                                                        : VK_NULL_HANDLE;
+  }
 
   // Flushes pending texture uploads without waiting; the renderer's frame
   // submission waits on the uploader timeline (TextureUploadValue()) so no
@@ -216,8 +238,7 @@ class RenderWorld final {
   // any pass binds VertexBuffer()/IndexBuffer(). Returns false on allocation
   // or upload failure. `retire_timeline_value` is the current frame's timeline
   // value, used to defer destruction of replaced arena buffers.
-  auto RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
-                     std::uint64_t retire_timeline_value,
+  auto RecordUploads(VkCommandBuffer cmd, std::uint32_t slot, std::uint64_t retire_timeline_value,
                      std::size_t budget_bytes = kDefaultMeshUploadBudget) -> bool;
 
   // True while any live mesh is still waiting for its budgeted GPU upload.
@@ -387,8 +408,8 @@ class RenderWorld final {
   };
 
   auto UploadTexture(const TextureData &data) -> GpuTexture;
-  auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture,
-                       const Sampler &sampler) -> bool;
+  auto RegisterTexture(BindlessResources &bindless, GpuTexture &texture, const Sampler &sampler)
+      -> bool;
   auto AllocateObjectSlot() -> std::uint32_t;
   void ReleaseObjectSlotsNow(std::vector<std::uint32_t> slots);
   auto EnsureUploadStaging(std::uint32_t slot) -> bool;
@@ -435,6 +456,7 @@ class RenderWorld final {
   std::vector<PendingSlotFree> pending_slot_frees_;
 
   std::array<vkw::Buffer, kFrameSlots> light_buffers_;
+  std::array<vkw::Buffer, kFrameSlots> cluster_buffers_;
   std::uint32_t local_light_count_ = 0;
   bool warned_light_overflow_ = false;
 };

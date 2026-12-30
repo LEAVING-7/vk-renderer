@@ -30,8 +30,9 @@ void TonemapPass::Shutdown() { pipeline_.Reset(); }
 
 void TonemapPass::Record(VkCommandBuffer cmd, const vkw::Device &device, VkExtent2D extent,
                          VkImageView hdr_view, VkImageView bloom_view, VkSampler bloom_sampler,
-                         VkImageView swapchain_view, const FrameResources &resources,
-                         const BindlessResources &bindless, std::uint32_t slot) {
+                         VkImageView shadow_view, VkImageView swapchain_view,
+                         const FrameResources &resources, const BindlessResources &bindless,
+                         std::uint32_t slot) {
   const VkDescriptorImageInfo hdr_info{.imageView = hdr_view,
                                        .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
   const VkDescriptorImageInfo bloom_info{
@@ -39,7 +40,11 @@ void TonemapPass::Record(VkCommandBuffer cmd, const vkw::Device &device, VkExten
       .imageView = bloom_view,
       .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
   };
-  const std::array<VkWriteDescriptorSet, 2> writes = {{
+  const VkDescriptorImageInfo shadow_info{
+      .imageView = shadow_view,
+      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+  };
+  const std::array<VkWriteDescriptorSet, 3> writes = {{
       VkWriteDescriptorSet{
           .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
           .dstBinding = 6,
@@ -53,6 +58,13 @@ void TonemapPass::Record(VkCommandBuffer cmd, const vkw::Device &device, VkExten
           .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
           .pImageInfo = &bloom_info,
+      },
+      VkWriteDescriptorSet{
+          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          .dstBinding = 11,
+          .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+          .pImageInfo = &shadow_info,
       },
   }};
   const std::array<VkRenderingAttachmentInfo, 1> attachments = {

@@ -25,6 +25,8 @@ layout(set = 0, binding = 1) uniform FrameData {
     vec4 post_params;         // x: sky intensity, y: bloom threshold, z: bloom intensity, w: unused
     mat4 prev_view_proj;      // previous frame's jittered view-projection (TAA reprojection)
     vec4 taa_params;          // x: history valid, y: current-frame blend weight, z/w: unused
+    uint64_t cluster_data;    // device address of this frame slot's light cluster grid
+    vec4 cluster_params;      // x: tiles_x, y: tiles_y, z: depth slices, w: tile size px
 } frame;
 
 layout(set = 0, binding = 2) uniform LightingData {
@@ -84,4 +86,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer In
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SceneLightBuffer {
     SceneLightData lights[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ClusterGridBuffer {
+    uint data[];
 };

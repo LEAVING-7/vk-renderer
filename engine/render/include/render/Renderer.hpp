@@ -20,6 +20,7 @@
 #include "render/passes/CullPass.hpp"
 #include "render/passes/GBufferPass.hpp"
 #include "render/passes/HiZPass.hpp"
+#include "render/passes/LightClusterPass.hpp"
 #include "render/passes/LightingPass.hpp"
 #include "render/passes/ShadowPass.hpp"
 #include "render/passes/SkyPass.hpp"
@@ -133,6 +134,7 @@ class Renderer final {
   CullPass cull_pass_;
   ShadowPass shadow_pass_;
   HiZPass hiz_pass_;
+  LightClusterPass light_cluster_pass_;
   GBufferPass gbuffer_pass_;
   AoPass ao_pass_;
   LightingPass lighting_pass_;

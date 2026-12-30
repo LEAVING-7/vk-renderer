@@ -1,0 +1,147 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "shaders/common/bindings.glsl"
+#include "shaders/common/cluster.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterGridWrite {
+    uint data[];
+};
+
+bool SphereIntersectsAabb(vec3 center, float radius, vec3 box_min, vec3 box_max) {
+    const vec3 closest = clamp(center, box_min, box_max);
+    const vec3 delta = center - closest;
+    return dot(delta, delta) <= radius * radius;
+}
+
+void main() {
+    const uint cluster = gl_GlobalInvocationID.x;
+    const uint tiles_x = uint(frame.cluster_params.x + 0.5);
+    const uint tiles_y = uint(frame.cluster_params.y + 0.5);
+    const uint slice_count = uint(frame.cluster_params.z + 0.5);
+    const uint tile_size = max(uint(frame.cluster_params.w + 0.5), 1u);
+    if (tiles_x == 0u || tiles_y == 0u || slice_count == 0u) {
+        return;
+    }
+    const uint tiles_total = tiles_x * tiles_y;
+    if (cluster >= tiles_total * slice_count) {
+        return;
+    }
+    const uint tile_x = cluster % tiles_x;
+    const uint tile_y = (cluster / tiles_x) % tiles_y;
+    const uint slice = cluster / tiles_total;
+
+    // View-space AABB enclosing this cluster's frustum slice. Unproject the
+    // four tile corners at the near and far planes and interpolate along the
+    // rays to the slice depth range.
+    const float width = max(frame.viewport_size.x, 1.0);
+    const float height = max(frame.viewport_size.y, 1.0);
+    const float x0 = float(tile_x * tile_size) / width;
+    const float x1 =
+        float(min((tile_x + 1u) * tile_size, uint(width + 0.5))) / width;
+    const float y0 = float(tile_y * tile_size) / height;
+    const float y1 =
+        float(min((tile_y + 1u) * tile_size, uint(height + 0.5))) / height;
+    const float ndc_x0 = x0 * 2.0 - 1.0;
+    const float ndc_x1 = x1 * 2.0 - 1.0;
+    const float ndc_y0 = y0 * 2.0 - 1.0;
+    const float ndc_y1 = y1 * 2.0 - 1.0;
+
+    const float near_plane = ClusterNearPlane();
+    const float far_plane = ClusterFarPlane();
+    // Slight overlap between adjacent slices avoids dropping lights at slice
+    // boundaries due to floating-point slice lookup differences.
+    const float z0 = max(ClusterSliceDepth(slice, slice_count) * 0.995, near_plane * 0.5);
+    const float z1 =
+        min(ClusterSliceDepth(slice + 1u, slice_count) * 1.005, far_plane * 1.05);
+    const float t0 = (z0 - near_plane) / (far_plane - near_plane);
+    const float t1 = (z1 - near_plane) / (far_plane - near_plane);
+
+    vec3 box_min = vec3(1e30);
+    vec3 box_max = vec3(-1e30);
+    for (int corner = 0; corner < 4; ++corner) {
+        const float nx = (corner & 1) != 0 ? ndc_x1 : ndc_x0;
+        const float ny = (corner & 2) != 0 ? ndc_y1 : ndc_y0;
+        const vec4 near_world_h = camera.inv_view_proj * vec4(nx, ny, 0.0, 1.0);
+        const vec3 near_world = near_world_h.xyz / near_world_h.w;
+        const vec4 far_world_h = camera.inv_view_proj * vec4(nx, ny, 1.0, 1.0);
+        const vec3 far_world = far_world_h.xyz / far_world_h.w;
+        const vec3 near_view = (camera.view * vec4(near_world, 1.0)).xyz;
+        const vec3 far_view = (camera.view * vec4(far_world, 1.0)).xyz;
+        const vec3 p0 = mix(near_view, far_view, t0);
+        const vec3 p1 = mix(near_view, far_view, t1);
+        box_min = min(box_min, min(p0, p1));
+        box_max = max(box_max, max(p0, p1));
+    }
+
+    SceneLightBuffer light_table = SceneLightBuffer(frame.light_table);
+    const uint light_count = frame.light_count;
+    const vec3 box_center = 0.5 * (box_min + box_max);
+    const vec3 box_half = 0.5 * (box_max - box_min);
+    ClusterGridWrite grid = ClusterGridWrite(frame.cluster_data);
+    const uint base = cluster * (kClusterMaxLights + 1u);
+    uint stored = 0u;
+    uint total = 0u;
+    for (uint light_index = 0u; light_index < light_count; ++light_index) {
+        const SceneLightData light = light_table.lights[light_index];
+        const vec3 light_center = light.position_range.xyz;
+        const vec3 center_view = (camera.view * vec4(light_center, 1.0)).xyz;
+        const float radius = light.position_range.w;
+        if (!SphereIntersectsAabb(center_view, radius, box_min, box_max)) {
+            continue;
+        }
+        if (light.type_params.x == 1u) {
+            const float cos_outer = light.direction_outer.w;
+            // Cones narrower than a hemisphere are tested against the cluster
+            // AABB conservatively: reject the box when its full upper bound on
+            // (axial * sin(outer) - radial * cos(outer)) is non-positive.
+            if (cos_outer > 0.0) {
+                const vec3 axis_view =
+                    normalize((camera.view * vec4(light.direction_outer.xyz, 0.0)).xyz);
+                const vec3 offset = box_center - center_view;
+                const float axial_center = dot(offset, axis_view);
+                const float axial_extent = abs(axis_view.x) * box_half.x +
+                                           abs(axis_view.y) * box_half.y +
+                                           abs(axis_view.z) * box_half.z;
+                const float z_max = axial_center + axial_extent;
+                if (z_max <= 0.0) {
+                    continue;  // entire cluster lies behind the light plane
+                }
+                const float sin_outer = sqrt(max(1.0 - cos_outer * cos_outer, 0.0));
+                const vec3 offset_perp = offset - axis_view * axial_center;
+                const float radial_center = length(offset_perp);
+                // Conservative bound on how far the projected AABB can reach
+                // from the axis: project the box onto an orthonormal basis of
+                // the plane perpendicular to the spot axis.
+                const vec3 basis_seed =
+                    abs(axis_view.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+                const vec3 basis_u = normalize(cross(axis_view, basis_seed));
+                const vec3 basis_v = cross(axis_view, basis_u);
+                const float extent_u = abs(basis_u.x) * box_half.x +
+                                       abs(basis_u.y) * box_half.y +
+                                       abs(basis_u.z) * box_half.z;
+                const float extent_v = abs(basis_v.x) * box_half.x +
+                                       abs(basis_v.y) * box_half.y +
+                                       abs(basis_v.z) * box_half.z;
+                const float radial_spread = sqrt(extent_u * extent_u + extent_v * extent_v);
+                const float radial_min = max(radial_center - radial_spread, 0.0);
+                if (z_max * sin_outer - radial_min * cos_outer <= 0.0) {
+                    continue;  // entire cluster lies outside the spot cone
+                }
+            }
+        }
+        ++total;
+        if (stored < kClusterMaxLights) {
+            grid.data[base + 1u + stored] = light_index;
+            ++stored;
+        }
+    }
+    grid.data[base] =
+        total > kClusterMaxLights ? kClusterMaxLights + 1u : total;
+}

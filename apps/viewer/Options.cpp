@@ -30,10 +30,11 @@ void PrintUsage() {
                "  --frames <N>                    render N frames then exit (0 = until closed)\n"
                "  --no-ui                         hide the debug UI\n"
                "  --fps                           start in FPS camera mode\n"
-               "  --debug-view <0-5>              initial debug shading mode\n"
+               "  --debug-view <0-6>              initial debug shading mode\n"
                "  --turntable                     start with orbit auto-rotation\n"
                "  --no-shadows                    disable directional shadows\n"
                "  --no-taa                        disable temporal anti-aliasing\n"
+               "  --no-clustered-lights           brute-force local lights for comparison\n"
                "  --occlusion                     enable two-phase Hi-Z occlusion culling\n"
                "  --anim-time <sec>               initial animation time\n"
                "  --capture                       capture one UI screenshot on the first frame\n"
@@ -96,13 +97,15 @@ auto ParseOptions(int argc, char **argv) -> std::optional<Options> {
         return text == nullptr ? fail("missing value for --debug-view")
                                : fail("invalid value for --debug-view");
       }
-      options.debug_view = std::clamp(value, 0, 5);
+      options.debug_view = std::clamp(value, 0, 6);
     } else if (arg == "--turntable") {
       options.auto_rotate = true;
     } else if (arg == "--no-shadows") {
       options.shadow_enabled = false;
     } else if (arg == "--no-taa") {
       options.taa_enabled = false;
+    } else if (arg == "--no-clustered-lights") {
+      options.clustered_lights = false;
     } else if (arg == "--occlusion") {
       options.occlusion_culling = true;
     } else if (arg == "--add-model") {

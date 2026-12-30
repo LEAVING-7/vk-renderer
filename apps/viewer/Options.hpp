@@ -18,13 +18,14 @@ struct Options {
   std::vector<std::string> extra_models;
   ScreenshotConfig screenshot;
   int max_frames = 0;
-  int debug_view = 0;  // 0 lit, 1 base color, 2 normals, 3 metallic, 4 roughness, 5 UV
+  int debug_view = 0;  // 0 lit, 1 base color, 2 normals, 3 metallic, 4 roughness, 5 UV, 6 shadows
   bool show_ui = true;
   bool start_fps = false;
   bool auto_rotate = false;
   bool shadow_enabled = true;
   bool occlusion_culling = false;
   bool taa_enabled = true;
+  bool clustered_lights = true;
   std::optional<float> animation_time;
   bool capture_screenshot = false;
 };

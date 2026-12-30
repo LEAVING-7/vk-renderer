@@ -14,6 +14,7 @@
 #include "core/Log.hpp"
 #include "core/MathUtil.hpp"
 #include "gpu/GpuContext.hpp"
+#include "render/LightClusters.hpp"
 #include "vkw/Commands.hpp"
 #include "vkw/DebugUtils.hpp"
 
@@ -335,13 +336,11 @@ auto RenderWorld::UploadTexture(const TextureData &data) -> GpuTexture {
 auto RenderWorld::Init(GpuContext &context) -> bool {
   Shutdown();
   context_ = &context;
-  const VkPhysicalDeviceFeatures features =
-      [&context]() {
-        VkPhysicalDeviceFeatures out{};
-        context.Device().Inst()->vkGetPhysicalDeviceFeatures(context.Device().PhysicalDevice(),
-                                                             &out);
-        return out;
-      }();
+  const VkPhysicalDeviceFeatures features = [&context]() {
+    VkPhysicalDeviceFeatures out{};
+    context.Device().Inst()->vkGetPhysicalDeviceFeatures(context.Device().PhysicalDevice(), &out);
+    return out;
+  }();
   const float limit = std::min(16.0F, context.Device().Properties().limits.maxSamplerAnisotropy);
   sampler_anisotropy_supported_ = features.samplerAnisotropy == VK_TRUE && limit > 1.0F;
   max_anisotropy_ = limit > 0.0F ? limit : 1.0F;
@@ -379,6 +378,17 @@ auto RenderWorld::Init(GpuContext &context) -> bool {
         static_cast<VkDeviceSize>(kMaxLocalLights) * sizeof(GpuLightData), light_flags));
     if (!buffer || buffer.Address() == 0) {
       vkr::log::Error("failed to create local light buffer");
+      Shutdown();
+      return false;
+    }
+  }
+  for (vkw::Buffer &buffer : cluster_buffers_) {
+    buffer = context.Allocator().CreateBuffer(vkw::BufferDesc{
+        .size = static_cast<VkDeviceSize>(kLightClusterBufferBytes),
+        .usage = light_flags,
+    });
+    if (!buffer || buffer.Address() == 0) {
+      vkr::log::Error("failed to create light cluster buffer");
       Shutdown();
       return false;
     }
@@ -533,19 +543,19 @@ auto RenderWorld::CreateMesh(const MeshDesc &desc) -> MeshHandle {
     out.excluded_from_fit = primitive.excluded_from_fit;
     if (out.has_bounds) {
       has_bounds = true;
-      bounds_min = glm::min(bounds_min,
-                            glm::vec3(out.bounds_min[0], out.bounds_min[1], out.bounds_min[2]));
-      bounds_max = glm::max(bounds_max,
-                            glm::vec3(out.bounds_max[0], out.bounds_max[1], out.bounds_max[2]));
+      bounds_min =
+          glm::min(bounds_min, glm::vec3(out.bounds_min[0], out.bounds_min[1], out.bounds_min[2]));
+      bounds_max =
+          glm::max(bounds_max, glm::vec3(out.bounds_max[0], out.bounds_max[1], out.bounds_max[2]));
     }
     slot.primitives.push_back(out);
   }
   if (!has_bounds && !desc.vertices.empty()) {
     for (const Vertex &vertex : desc.vertices) {
-      bounds_min = glm::min(bounds_min, glm::vec3(vertex.position[0], vertex.position[1],
-                                                  vertex.position[2]));
-      bounds_max = glm::max(bounds_max, glm::vec3(vertex.position[0], vertex.position[1],
-                                                  vertex.position[2]));
+      bounds_min = glm::min(bounds_min,
+                            glm::vec3(vertex.position[0], vertex.position[1], vertex.position[2]));
+      bounds_max = glm::max(bounds_max,
+                            glm::vec3(vertex.position[0], vertex.position[1], vertex.position[2]));
     }
     has_bounds = true;
   }
@@ -561,17 +571,15 @@ auto RenderWorld::CreateMesh(const MeshDesc &desc) -> MeshHandle {
 
   const bool has_geometry = !desc.vertices.empty() || !desc.indices.empty();
   if (!desc.vertices.empty()) {
-    slot.vertex_alloc = vertex_allocator_.Allocate(
-        static_cast<std::uint64_t>(desc.vertices.size()) * sizeof(Vertex));
-    slot.vertex_offset =
-        static_cast<std::uint32_t>(slot.vertex_alloc.offset / sizeof(Vertex));
+    slot.vertex_alloc = vertex_allocator_.Allocate(static_cast<std::uint64_t>(desc.vertices.size())
+                                                   * sizeof(Vertex));
+    slot.vertex_offset = static_cast<std::uint32_t>(slot.vertex_alloc.offset / sizeof(Vertex));
     slot.pending_vertices.assign(desc.vertices.begin(), desc.vertices.end());
   }
   if (!desc.indices.empty()) {
-    slot.index_alloc = index_allocator_.Allocate(
-        static_cast<std::uint64_t>(desc.indices.size()) * sizeof(std::uint32_t));
-    slot.index_offset =
-        static_cast<std::uint32_t>(slot.index_alloc.offset / sizeof(std::uint32_t));
+    slot.index_alloc = index_allocator_.Allocate(static_cast<std::uint64_t>(desc.indices.size())
+                                                 * sizeof(std::uint32_t));
+    slot.index_offset = static_cast<std::uint32_t>(slot.index_alloc.offset / sizeof(std::uint32_t));
     slot.pending_indices.assign(desc.indices.begin(), desc.indices.end());
   }
   // Without a GPU context (CPU-only tests) meshes are considered local and
@@ -647,9 +655,8 @@ auto RenderWorld::EnsureUploadStaging(std::uint32_t slot) -> bool {
   if (context_ == nullptr) {
     return false;
   }
-  upload_staging_[slot] = context_->Allocator().CreateBuffer(
-      HostBufferDesc(static_cast<VkDeviceSize>(kDefaultMeshUploadBudget),
-                     VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT));
+  upload_staging_[slot] = context_->Allocator().CreateBuffer(HostBufferDesc(
+      static_cast<VkDeviceSize>(kDefaultMeshUploadBudget), VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT));
   if (!upload_staging_[slot] || upload_staging_[slot].Mapped() == nullptr) {
     vkr::log::Error("failed to create mesh upload staging buffer");
     upload_staging_[slot].Reset();
@@ -658,10 +665,9 @@ auto RenderWorld::EnsureUploadStaging(std::uint32_t slot) -> bool {
   return true;
 }
 
-auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd,
-                                     std::uint64_t retire_timeline_value,
-                                     bool &vertex_growth_copied,
-                                     bool &index_growth_copied) -> bool {
+auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd, std::uint64_t retire_timeline_value,
+                                     bool &vertex_growth_copied, bool &index_growth_copied)
+    -> bool {
   vertex_growth_copied = false;
   index_growth_copied = false;
   if (context_ == nullptr) {
@@ -682,8 +688,7 @@ auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd,
         .memory_usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
     });
     if (!fresh) {
-      vkr::log::Error("failed to allocate mesh arena buffer '{}' ({} bytes)", name,
-                      new_capacity);
+      vkr::log::Error("failed to allocate mesh arena buffer '{}' ({} bytes)", name, new_capacity);
       return false;
     }
     vkw::SetObjectName(device, fresh.Handle(), name);
@@ -708,14 +713,14 @@ auto RenderWorld::EnsureArenaBuffers(VkCommandBuffer cmd,
     return true;
   };
   if (!grow(vertex_buffer_, vertex_capacity_bytes_, vertex_allocator_.HighWater(),
-            VK_BUFFER_USAGE_2_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT |
-                VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
+            VK_BUFFER_USAGE_2_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT
+                | VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
             "world.vertices", vertex_growth_copied)) {
     return false;
   }
   return grow(index_buffer_, index_capacity_bytes_, index_allocator_.HighWater(),
-              VK_BUFFER_USAGE_2_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT |
-                  VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
+              VK_BUFFER_USAGE_2_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT
+                  | VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT,
               "world.indices", index_growth_copied);
 }
 
@@ -730,8 +735,8 @@ auto RenderWorld::HasPendingMeshUploads() const -> bool {
 }
 
 auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
-                                std::uint64_t retire_timeline_value,
-                                std::size_t budget_bytes) -> bool {
+                                std::uint64_t retire_timeline_value, std::size_t budget_bytes)
+    -> bool {
   if (context_ == nullptr) {
     return true;
   }
@@ -756,8 +761,7 @@ auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
   const bool index_had_buffer = static_cast<bool>(index_buffer_);
   bool vertex_growth_copied = false;
   bool index_growth_copied = false;
-  if (!EnsureArenaBuffers(cmd, retire_timeline_value, vertex_growth_copied,
-                          index_growth_copied)) {
+  if (!EnsureArenaBuffers(cmd, retire_timeline_value, vertex_growth_copied, index_growth_copied)) {
     return false;
   }
   vkw::Device &device = context_->Device();
@@ -800,15 +804,14 @@ auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
     const std::size_t vertex_total = mesh->pending_vertices.size();
     if (mesh->uploaded_vertices < vertex_total) {
       const std::size_t remaining = vertex_total - mesh->uploaded_vertices;
-      const std::size_t count =
-          std::min(budget_remaining / sizeof(Vertex), remaining);
+      const std::size_t count = std::min(budget_remaining / sizeof(Vertex), remaining);
       if (count > 0) {
         const std::size_t bytes = count * sizeof(Vertex);
         std::memcpy(mapped + staging_offset,
                     mesh->pending_vertices.data() + mesh->uploaded_vertices, bytes);
         const VkDeviceSize dst_offset =
-            mesh->vertex_alloc.offset +
-            static_cast<VkDeviceSize>(mesh->uploaded_vertices) * sizeof(Vertex);
+            mesh->vertex_alloc.offset
+            + static_cast<VkDeviceSize>(mesh->uploaded_vertices) * sizeof(Vertex);
         vkw::CmdCopyBuffer(device, cmd, staging.Handle(), vertex_buffer_.Handle(),
                            static_cast<VkDeviceSize>(bytes),
                            static_cast<VkDeviceSize>(staging_offset), dst_offset);
@@ -822,15 +825,14 @@ auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
     const std::size_t index_total = mesh->pending_indices.size();
     if (mesh->uploaded_indices < index_total) {
       const std::size_t remaining = index_total - mesh->uploaded_indices;
-      const std::size_t count =
-          std::min(budget_remaining / sizeof(std::uint32_t), remaining);
+      const std::size_t count = std::min(budget_remaining / sizeof(std::uint32_t), remaining);
       if (count > 0) {
         const std::size_t bytes = count * sizeof(std::uint32_t);
-        std::memcpy(mapped + staging_offset,
-                    mesh->pending_indices.data() + mesh->uploaded_indices, bytes);
+        std::memcpy(mapped + staging_offset, mesh->pending_indices.data() + mesh->uploaded_indices,
+                    bytes);
         const VkDeviceSize dst_offset =
-            mesh->index_alloc.offset +
-            static_cast<VkDeviceSize>(mesh->uploaded_indices) * sizeof(std::uint32_t);
+            mesh->index_alloc.offset
+            + static_cast<VkDeviceSize>(mesh->uploaded_indices) * sizeof(std::uint32_t);
         vkw::CmdCopyBuffer(device, cmd, staging.Handle(), index_buffer_.Handle(),
                            static_cast<VkDeviceSize>(bytes),
                            static_cast<VkDeviceSize>(staging_offset), dst_offset);
@@ -852,8 +854,7 @@ auto RenderWorld::RecordUploads(VkCommandBuffer cmd, std::uint32_t slot,
       break;
     }
   }
-  if (staging_offset > 0
-      && !staging.Flush(0, static_cast<VkDeviceSize>(staging_offset))) {
+  if (staging_offset > 0 && !staging.Flush(0, static_cast<VkDeviceSize>(staging_offset))) {
     vkr::log::Error("failed to flush mesh upload staging buffer");
     return false;
   }
@@ -924,9 +925,8 @@ void RenderWorld::ReleaseObjectSlotsNow(std::vector<std::uint32_t> slots) {
       for (std::uint32_t index = 0; index < kVisibilityBufferCount; ++index) {
         vkw::Buffer &buffer = object_buffers_.visibility[index];
         if (buffer) {
-          static_cast<void>(
-              buffer.Write(std::span<const std::uint32_t>(&zero, 1),
-                           static_cast<std::size_t>(slot) * sizeof(std::uint32_t)));
+          static_cast<void>(buffer.Write(std::span<const std::uint32_t>(&zero, 1),
+                                         static_cast<std::size_t>(slot) * sizeof(std::uint32_t)));
         }
       }
     }
@@ -946,8 +946,8 @@ void RenderWorld::Remove(InstanceHandle handle, std::uint64_t retire_timeline_va
     ReleaseObjectSlotsNow(std::move(slot.object_slots));
     return;
   }
-  pending_slot_frees_.push_back(
-      PendingSlotFree{.timeline_value = retire_timeline_value, .slots = std::move(slot.object_slots)});
+  pending_slot_frees_.push_back(PendingSlotFree{.timeline_value = retire_timeline_value,
+                                                .slots = std::move(slot.object_slots)});
 }
 
 void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value,
@@ -977,7 +977,7 @@ void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value,
     std::uint64_t upload_completed = 0;
     if (uploader.Timeline() != VK_NULL_HANDLE
         && device->vkGetSemaphoreCounterValue(device.Handle(), uploader.Timeline(),
-                                               &upload_completed)
+                                              &upload_completed)
                == VK_SUCCESS) {
       for (std::size_t i = 0; i < pending_texture_staging_.size();) {
         if (pending_texture_staging_[i].timeline_value <= upload_completed) {
@@ -994,9 +994,7 @@ void RenderWorld::CollectGarbage(std::uint64_t completed_timeline_value,
   }
 }
 
-auto RenderWorld::AddLight(const LightDesc &desc) -> LightHandle {
-  return lights_.Create(desc);
-}
+auto RenderWorld::AddLight(const LightDesc &desc) -> LightHandle { return lights_.Create(desc); }
 
 void RenderWorld::UpdateLight(LightHandle handle, const LightDesc &desc) {
   if (LightDesc *slot = lights_.Get(handle)) {
@@ -1037,8 +1035,7 @@ auto RenderWorld::UploadLights(std::uint32_t slot) -> bool {
     }
   }
   if (truncated && !warned_light_overflow_) {
-    vkr::log::Warning("local light count exceeds {}; extra lights are ignored",
-                      kMaxLocalLights);
+    vkr::log::Warning("local light count exceeds {}; extra lights are ignored", kMaxLocalLights);
     warned_light_overflow_ = true;
   }
   local_light_count_ = count;
@@ -1172,11 +1169,11 @@ auto RenderWorld::ComputeWorldBounds(glm::vec3 &out_min, glm::vec3 &out_max,
         continue;
       }
       for (int corner = 0; corner < 8; ++corner) {
-        const glm::vec3 local((corner & 1) != 0 ? primitive.bounds_max[0] : primitive.bounds_min[0],
-                              (corner & 2) != 0 ? primitive.bounds_max[1] : primitive.bounds_min[1],
-                              (corner & 4) != 0 ? primitive.bounds_max[2] : primitive.bounds_min[2]);
-        const glm::vec3 world_point =
-            glm::vec3(instance.transform * glm::vec4(local, 1.0F));
+        const glm::vec3 local(
+            (corner & 1) != 0 ? primitive.bounds_max[0] : primitive.bounds_min[0],
+            (corner & 2) != 0 ? primitive.bounds_max[1] : primitive.bounds_min[1],
+            (corner & 4) != 0 ? primitive.bounds_max[2] : primitive.bounds_min[2]);
+        const glm::vec3 world_point = glm::vec3(instance.transform * glm::vec4(local, 1.0F));
         out_min = glm::min(out_min, world_point);
         out_max = glm::max(out_max, world_point);
         found = true;
@@ -1257,6 +1254,9 @@ void RenderWorld::Shutdown() {
   free_object_slots_.clear();
   pending_slot_frees_.clear();
   for (vkw::Buffer &buffer : light_buffers_) {
+    buffer.Reset();
+  }
+  for (vkw::Buffer &buffer : cluster_buffers_) {
     buffer.Reset();
   }
   local_light_count_ = 0;
