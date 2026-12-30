@@ -13,7 +13,7 @@ MaterialTable::~MaterialTable() { Shutdown(); }
 auto MaterialTable::Init(vkw::Allocator &allocator) -> bool {
   Shutdown();
   const VkDeviceSize bytes =
-      static_cast<VkDeviceSize>(kMaxMaterials) * static_cast<VkDeviceSize>(sizeof(MaterialData));
+      static_cast<VkDeviceSize>(kMaxMaterials) * static_cast<VkDeviceSize>(kMaterialSlotBytes);
   buffer_ = allocator.CreateBuffer(vkw::HostBufferDesc(
       bytes, VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
   if (!buffer_ || buffer_.Mapped() == nullptr || buffer_.Address() == 0) {
@@ -50,17 +50,33 @@ auto MaterialTable::Allocate(std::uint32_t count) -> std::uint32_t {
   return UINT32_MAX;
 }
 
-auto MaterialTable::Write(std::uint32_t base, std::span<const MaterialData> entries) -> bool {
-  if (!buffer_ || buffer_.Mapped() == nullptr || base + entries.size() > kMaxMaterials) {
+auto MaterialTable::Write(std::uint32_t base, std::span<const std::byte> params) -> bool {
+  if (!buffer_ || buffer_.Mapped() == nullptr || base >= kMaxMaterials
+      || params.size() > kMaterialSlotBytes) {
     return false;
   }
-  if (entries.empty()) {
-    return true;
+  auto *mapped = static_cast<std::byte *>(buffer_.Mapped());
+  std::byte *slot = mapped + static_cast<std::size_t>(base) * kMaterialSlotBytes;
+  std::memset(slot, 0, kMaterialSlotBytes);
+  if (!params.empty()) {
+    std::memcpy(slot, params.data(), params.size());
+  }
+  return buffer_.Flush(static_cast<VkDeviceSize>(base) * kMaterialSlotBytes, kMaterialSlotBytes);
+}
+
+auto MaterialTable::Write(std::uint32_t base, std::span<const MaterialData> entries) -> bool {
+  if (!buffer_ || buffer_.Mapped() == nullptr || entries.empty()
+      || base + entries.size() > kMaxMaterials) {
+    return false;
   }
   auto *mapped = static_cast<std::byte *>(buffer_.Mapped());
-  std::memcpy(mapped + static_cast<std::size_t>(base) * sizeof(MaterialData), entries.data(),
-              entries.size_bytes());
-  return buffer_.Flush();
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    std::byte *slot = mapped + static_cast<std::size_t>(base + i) * kMaterialSlotBytes;
+    std::memset(slot, 0, kMaterialSlotBytes);
+    std::memcpy(slot, &entries[i], sizeof(MaterialData));
+  }
+  return buffer_.Flush(static_cast<VkDeviceSize>(base) * kMaterialSlotBytes,
+                       static_cast<VkDeviceSize>(entries.size()) * kMaterialSlotBytes);
 }
 
 void MaterialTable::Release(std::uint32_t base, std::uint32_t count) {

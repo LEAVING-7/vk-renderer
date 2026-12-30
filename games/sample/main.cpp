@@ -1,8 +1,13 @@
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "core/Log.hpp"
 #include "core/MathUtil.hpp"
@@ -11,6 +16,7 @@
 #include "render/RenderTypes.hpp"
 #include "runtime/CameraController.hpp"
 #include "runtime/Engine.hpp"
+#include "vkr_material_dissolve.h"
 #include "world/Components.hpp"
 
 #include <SDL3/SDL.h>
@@ -100,6 +106,56 @@ class SampleGame final : public vkr::platform::App {
         model != nullptr && !model->animations.empty()) {
       engine_.Animation().State().playing = true;
     }
+    // Game-registered custom material type (no engine code changes): a
+    // procedural dissolve quad driven by InstanceData::custom in fixed step.
+    vkr::MaterialTypeId dissolve_type = engine_.RenderWorldRef().MaterialTypes().Register(
+        vkr::generated::MakeMaterialType_dissolve());
+    if (dissolve_type != vkr::kInvalidMaterialTypeId) {
+      struct DissolveParamsBlock {
+        float tint[4];
+        float threshold;
+        float pad[3];
+      };
+
+      DissolveParamsBlock params{{1.0F, 0.45F, 0.1F, 1.0F}, 0.12F, {}};
+      const vkr::MaterialHandle dissolve_material = engine_.RenderWorldRef().CreateMaterial(
+          dissolve_type,
+          std::span<const std::byte>(reinterpret_cast<const std::byte *>(&params), sizeof(params)));
+      std::vector<vkr::Vertex> vertices(4);
+      vertices[0].position[0] = -1.0F;
+      vertices[0].position[1] = -1.0F;
+      vertices[1].position[0] = 1.0F;
+      vertices[1].position[1] = -1.0F;
+      vertices[2].position[0] = 1.0F;
+      vertices[2].position[1] = 1.0F;
+      vertices[3].position[0] = -1.0F;
+      vertices[3].position[1] = 1.0F;
+      for (vkr::Vertex &v : vertices) {
+        v.normal[2] = 1.0F;
+      }
+      const std::array<std::uint32_t, 6> indices = {0, 1, 2, 0, 2, 3};
+      vkr::MeshPrimitiveDesc primitive{};
+      primitive.index_count = static_cast<std::uint32_t>(indices.size());
+      primitive.material = dissolve_material;
+      const vkr::MeshDesc mesh_desc{
+          .vertices = std::span<const vkr::Vertex>(vertices),
+          .indices = std::span<const std::uint32_t>(indices),
+          .primitives = std::span<const vkr::MeshPrimitiveDesc>(&primitive, 1),
+      };
+      const vkr::MeshHandle quad = engine_.RenderWorldRef().CreateMesh(mesh_desc);
+      vkr::InstanceDesc quad_desc{};
+      quad_desc.mesh = quad;
+      quad_desc.transform = glm::translate(glm::mat4(1.0F), glm::vec3(2.2F, 1.6F, 0.0F));
+      quad_desc.custom = glm::vec4(0.5F, 0.0F, 0.0F, 0.0F);
+      const vkr::InstanceHandle quad_instance = engine_.RenderWorldRef().AddInstance(quad_desc);
+      engine_.AddFixedUpdate(
+          [instance = quad_instance, rw = &engine_.RenderWorldRef()](vkr::World &, float) {
+            static float progress = 0.5F;
+            progress = 0.5F + 0.45F * SDL_sin(static_cast<double>(SDL_GetTicks()) * 0.0012);
+            rw->SetCustom(instance, glm::vec4(progress, 0.0F, 0.0F, 0.0F));
+          });
+    }
+
     // Fixed-step gameplay system: spin the prefab slowly (simulation clock).
     engine_.AddFixedUpdate([](vkr::World &world, float step) {
       for (const entt::entity root : world.Registry().view<vkr::PrefabRoot>()) {
@@ -122,8 +178,7 @@ class SampleGame final : public vkr::platform::App {
 
   auto Iterate() -> vkr::platform::AppResult override {
     const std::uint64_t now_ns = SDL_GetTicksNS();
-    const double dt =
-        last_ticks_ns_ == 0 ? 0.0 : std::min((now_ns - last_ticks_ns_) / 1e9, 0.1);
+    const double dt = last_ticks_ns_ == 0 ? 0.0 : std::min((now_ns - last_ticks_ns_) / 1e9, 0.1);
     last_ticks_ns_ = now_ns;
 
     engine_.BeginFrame(dt);
@@ -138,7 +193,7 @@ class SampleGame final : public vkr::platform::App {
     camera_.SetMoveKey(vkr::MoveKey::kFast, state.Down(vkr::Action::kFast));
     if (state.Pressed(vkr::Action::kToggleCamera)) {
       camera_.SetMode(camera_.Mode() == vkr::CameraMode::kOrbit ? vkr::CameraMode::kFps
-                                                               : vkr::CameraMode::kOrbit);
+                                                                : vkr::CameraMode::kOrbit);
     }
     const vkr::PointerState pointer = input_.Pointer();
     if (camera_.Mode() == vkr::CameraMode::kOrbit) {
@@ -201,8 +256,6 @@ auto MakeSampleGame(int argc, char **argv) -> std::unique_ptr<vkr::platform::App
 
 namespace vkr::platform {
 
-auto CreateApp(int argc, char **argv) -> std::unique_ptr<App> {
-  return MakeSampleGame(argc, argv);
-}
+auto CreateApp(int argc, char **argv) -> std::unique_ptr<App> { return MakeSampleGame(argc, argv); }
 
 }  // namespace vkr::platform

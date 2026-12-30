@@ -115,28 +115,36 @@ struct InstanceData {
   std::uint32_t pad0 = 0;
   std::uint32_t pad1 = 0;
   std::uint32_t pad2 = 0;
+  // Explicit per-object material parameters (interpreted by the material
+  // type, e.g. dissolve amount or tint); never borrow hidden padding.
+  glm::vec4 custom{0.0F};
 };
 
-static_assert(sizeof(InstanceData) == 128);
+static_assert(sizeof(InstanceData) == 144);
 static_assert(offsetof(InstanceData, normal_col0) == 64);
 static_assert(offsetof(InstanceData, material_index) == 112);
+static_assert(offsetof(InstanceData, custom) == 128);
+
+inline constexpr std::uint32_t kNoBucket = 0xFFFFFFFFu;
 
 // Per-draw GPU culling metadata (one entry per DrawList item, same order as
 // InstanceData). Address is passed to the culling compute shaders through
 // push constants; the sphere drives frustum tests and the tight world AABB
-// projects to conservative Hi-Z screen/depth bounds.
+// projects to conservative Hi-Z screen/depth bounds. Bucket indices refer to
+// the per-frame bucket table (camera entries for gbuffer/forward, shadow
+// entries for the shadow pass); kNoBucket means "not rendered in this pass".
 struct CullItem {
   glm::vec4 center_radius{};  // world-space bounding sphere center xyz + radius
   glm::vec4 bounds_min{};     // world-space AABB minimum xyz (w unused)
   glm::vec4 bounds_max{};     // world-space AABB maximum xyz (w unused)
   std::uint32_t index_count = 0;
   std::uint32_t first_index = 0;
-  std::uint32_t category = 0;      // DrawCategory
-  std::uint32_t local_index = 0;   // position inside category (ordered transparent list)
-  std::uint32_t flags = 0;         // bit0: no bounds (always keep), bit1: inactive
+  std::uint32_t gbuffer_bucket = kNoBucket;
+  std::uint32_t forward_bucket = kNoBucket;
+  std::uint32_t shadow_bucket = kNoBucket;
+  std::uint32_t local_index = 0;   // fixed slot within a transparent segment
+  std::uint32_t flags = 0;         // bit0: no bounds, bit1: inactive, bit2: no shadow
   std::int32_t vertex_offset = 0;  // mesh vertex offset inside the shared arena
-  std::uint32_t pad1 = 0;
-  std::uint32_t pad2 = 0;
 };
 
 static_assert(sizeof(CullItem) == 80);
@@ -144,16 +152,19 @@ static_assert(offsetof(CullItem, bounds_min) == 16);
 static_assert(offsetof(CullItem, bounds_max) == 32);
 static_assert(offsetof(CullItem, index_count) == 48);
 static_assert(offsetof(CullItem, first_index) == 52);
-static_assert(offsetof(CullItem, category) == 56);
-static_assert(offsetof(CullItem, local_index) == 60);
-static_assert(offsetof(CullItem, flags) == 64);
-static_assert(offsetof(CullItem, vertex_offset) == 68);
+static_assert(offsetof(CullItem, gbuffer_bucket) == 56);
+static_assert(offsetof(CullItem, forward_bucket) == 60);
+static_assert(offsetof(CullItem, shadow_bucket) == 64);
+static_assert(offsetof(CullItem, local_index) == 68);
+static_assert(offsetof(CullItem, flags) == 72);
+static_assert(offsetof(CullItem, vertex_offset) == 76);
 
 inline constexpr std::uint32_t kCullFlagNoBounds = 1U;
 inline constexpr std::uint32_t kCullFlagInactive = 2U;
 inline constexpr std::uint32_t kCullFlagNoShadowCast = 4U;  // helper/ground geometry
 
-inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index) -> InstanceData {
+inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_index,
+                             const glm::vec4 &custom = glm::vec4(0.0F)) -> InstanceData {
   const glm::mat4 normal = NormalMatrix(world);
   return InstanceData{
       .model = world,
@@ -161,6 +172,7 @@ inline auto MakeInstanceData(const glm::mat4 &world, std::uint32_t material_inde
       .normal_col1 = glm::vec4(normal[1]),
       .normal_col2 = glm::vec4(normal[2]),
       .material_index = material_index,
+      .custom = custom,
   };
 }
 
@@ -190,5 +202,33 @@ inline auto MakePushConstants(const glm::mat4 &world, std::uint32_t material_ind
       .material_index = material_index,
   };
 }
+
+// Per-frame GPU bucket table written by DrawList and addressed from the
+// culling compute shaders. Camera (GBuffer/Forward) buckets come first, then
+// shadow buckets; each shadow bucket is replicated over three cascades by a
+// fixed arg/count stride.
+inline constexpr std::uint32_t kGpuBucketFlagFixed = 1U;  // transparent segment
+
+struct BucketTableHeader {
+  std::uint32_t bucket_count = 0;
+  std::uint32_t camera_bucket_count = 0;
+  std::uint32_t shadow_arg_base = 0;      // command index of shadow cascade 0
+  std::uint32_t shadow_arg_stride = 0;    // commands per cascade
+  std::uint32_t shadow_count_base = 0;    // count index of shadow cascade 0
+  std::uint32_t shadow_count_stride = 0;  // count entries per cascade
+  std::uint32_t stats_base = 0;           // first stat counter index in counts
+  std::uint32_t pad = 0;
+};
+
+static_assert(sizeof(BucketTableHeader) == 32);
+
+struct GpuBucketEntry {
+  std::uint32_t arg_offset = 0;   // relative to the pass region
+  std::uint32_t count_index = 0;  // relative to the pass region
+  std::uint32_t capacity = 0;
+  std::uint32_t flags = 0;
+};
+
+static_assert(sizeof(GpuBucketEntry) == 16);
 
 }  // namespace vkr

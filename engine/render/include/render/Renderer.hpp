@@ -8,6 +8,7 @@
 #include "gpu/GpuProfiler.hpp"
 #include "render/Capture.hpp"
 #include "render/DrawList.hpp"
+#include "render/FrameGraph.hpp"
 #include "render/FrameResources.hpp"
 #include "render/Overlay.hpp"
 #include "render/PassLayouts.hpp"
@@ -114,13 +115,32 @@ class Renderer final {
   auto PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
                             const glm::mat4 &render_view_proj, const ShadowCascades &cascades,
                             const FrameData &frame_data) -> bool;
-  auto EnsureDrawBuffers(std::uint32_t capacity) -> bool;
-  void RecordInterFrameBarriers(VkCommandBuffer cmd) const;
-  void RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const;
-  void RecordOcclusionPhase2Barriers(VkCommandBuffer cmd) const;
-  void RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const;
-  void RecordSkyToTransparentBarriers(VkCommandBuffer cmd) const;
-  void RecordTransparentToTonemapBarriers(VkCommandBuffer cmd) const;
+  auto EnsureDrawBuffers(std::uint32_t object_capacity, std::uint32_t arg_capacity,
+                         std::uint32_t count_capacity, std::uint32_t bucket_capacity) -> bool;
+  void UpdateGraphTargetResources();
+
+  enum GraphResource : std::uint32_t {
+    kGraphDepth = 0,
+    kGraphGBuffer0,
+    kGraphGBuffer1,
+    kGraphGBuffer2,
+    kGraphGBuffer3,
+    kGraphHdr,
+    kGraphAo,
+    kGraphShadow,
+    kGraphBloom0,
+    kGraphBloom1,
+    kGraphBloom2,
+    kGraphBloom3,
+    kGraphBloom4,
+    kGraphTaa0,
+    kGraphTaa1,
+    kGraphHiZ,
+    kGraphResourceCount,
+  };
+
+  FrameGraph frame_graph_;
+  std::array<FrameGraph::ResourceId, kGraphResourceCount> graph_resources_{};
 
   GpuContext &context_;
   vkw::Device &device_;

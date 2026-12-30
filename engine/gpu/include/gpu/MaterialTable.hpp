@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -9,7 +10,12 @@
 
 namespace vkr {
 
-// GLSL layout mirror of the global material table entry (176 bytes).
+// Fixed parameter slot size shared with shaders (see bindings.glsl): every
+// material type interprets one 256-byte slot with its own layout.
+inline constexpr std::uint32_t kMaterialSlotBytes = 256;
+
+// Built-in PBR parameter block (slot bytes 0..175). Other material types are
+// free to interpret the same 256-byte slot with their own layout.
 struct MaterialData {
   float base_color[4] = {1.0F, 1.0F, 1.0F, 1.0F};
   float emissive[4] = {};
@@ -25,6 +31,7 @@ struct MaterialData {
 };
 
 static_assert(sizeof(MaterialData) == 176);
+static_assert(sizeof(MaterialData) <= kMaterialSlotBytes);
 
 // Global material SSBO accessed through buffer device address. The buffer is
 // allocated once by GpuContext and never reallocated; scenes reserve
@@ -45,7 +52,11 @@ class MaterialTable final {
   [[nodiscard]]
   auto Allocate(std::uint32_t count) -> std::uint32_t;
 
-  // Copies `entries` into the reserved range and flushes host writes.
+  // Writes raw parameter bytes into a reserved slot (zero-padded to 256 B)
+  // and flushes host writes.
+  auto Write(std::uint32_t base, std::span<const std::byte> params) -> bool;
+
+  // Copies `entries` (one or more typed PBR blocks) into the reserved range.
   auto Write(std::uint32_t base, std::span<const MaterialData> entries) -> bool;
 
   // Returns a previously allocated range to the free list. Call only after

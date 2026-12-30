@@ -59,6 +59,30 @@ auto Renderer::Init(RenderWorld &world, VkExtent2D initial_extent, bool vsync) -
     Shutdown();
     return false;
   }
+  frame_graph_.Reset();
+  graph_resources_.fill(FrameGraph::kInvalidResource);
+  graph_resources_[kGraphDepth] =
+      frame_graph_.RegisterImage("depth", targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT);
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    graph_resources_[kGraphGBuffer0 + i] =
+        frame_graph_.RegisterImage("gbuffer", targets_.GBufferImage(i), VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  graph_resources_[kGraphHdr] =
+      frame_graph_.RegisterImage("hdr", targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT);
+  graph_resources_[kGraphAo] =
+      frame_graph_.RegisterImage("ao", targets_.AoImage(), VK_IMAGE_ASPECT_COLOR_BIT);
+  graph_resources_[kGraphShadow] =
+      frame_graph_.RegisterImage("shadow", shadow_pass_.Image(), VK_IMAGE_ASPECT_DEPTH_BIT);
+  for (std::uint32_t i = 0; i < RenderTargets::kBloomMipCount; ++i) {
+    graph_resources_[kGraphBloom0 + i] =
+        frame_graph_.RegisterImage("bloom", targets_.BloomImage(i), VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  for (std::uint32_t i = 0; i < RenderTargets::kTaaHistoryCount; ++i) {
+    graph_resources_[kGraphTaa0 + i] =
+        frame_graph_.RegisterImage("taa_history", targets_.TaaImage(i), VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  graph_resources_[kGraphHiZ] =
+      frame_graph_.RegisterImage("hiz", targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT);
   if (!hiz_pass_.Init(device_)) {
     Shutdown();
     return false;
@@ -128,19 +152,45 @@ auto Renderer::Init(RenderWorld &world, VkExtent2D initial_extent, bool vsync) -
     return false;
   }
   initialized_ = true;
-  if (!EnsureDrawBuffers(std::max(world_->ObjectHighWater(), 1U))) {
+  if (!EnsureDrawBuffers(std::max(world_->ObjectHighWater(), 1U), 64U,
+                         FrameResources::kCountEntryCount, 64U)) {
     Shutdown();
     return false;
   }
   return true;
 }
 
-auto Renderer::EnsureDrawBuffers(std::uint32_t capacity) -> bool {
+auto Renderer::EnsureDrawBuffers(std::uint32_t object_capacity, std::uint32_t arg_capacity,
+                                 std::uint32_t count_capacity, std::uint32_t bucket_capacity)
+    -> bool {
   const std::uint64_t retire_value = frame_loop_.LastSubmittedValue();
-  return world_->EnsureObjectCapacity(device_, allocator_, context_.Deletion(), capacity,
+  return world_->EnsureObjectCapacity(device_, allocator_, context_.Deletion(), object_capacity,
                                       retire_value)
-         && frame_resources_.EnsureDrawCapacity(device_, allocator_, context_.Deletion(), capacity,
+         && frame_resources_.EnsureDrawCapacity(device_, allocator_, context_.Deletion(),
+                                                arg_capacity, count_capacity, bucket_capacity,
                                                 retire_value);
+}
+
+void Renderer::UpdateGraphTargetResources() {
+  frame_graph_.SetImage(graph_resources_[kGraphDepth], targets_.DepthImage(),
+                        VK_IMAGE_ASPECT_DEPTH_BIT);
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    frame_graph_.SetImage(graph_resources_[kGraphGBuffer0 + i], targets_.GBufferImage(i),
+                          VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  frame_graph_.SetImage(graph_resources_[kGraphHdr], targets_.HdrImage(),
+                        VK_IMAGE_ASPECT_COLOR_BIT);
+  frame_graph_.SetImage(graph_resources_[kGraphAo], targets_.AoImage(), VK_IMAGE_ASPECT_COLOR_BIT);
+  for (std::uint32_t i = 0; i < RenderTargets::kBloomMipCount; ++i) {
+    frame_graph_.SetImage(graph_resources_[kGraphBloom0 + i], targets_.BloomImage(i),
+                          VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  for (std::uint32_t i = 0; i < RenderTargets::kTaaHistoryCount; ++i) {
+    frame_graph_.SetImage(graph_resources_[kGraphTaa0 + i], targets_.TaaImage(i),
+                          VK_IMAGE_ASPECT_COLOR_BIT);
+  }
+  frame_graph_.SetImage(graph_resources_[kGraphHiZ], targets_.HiZImage(),
+                        VK_IMAGE_ASPECT_COLOR_BIT);
 }
 
 void Renderer::CollectGarbage() {
@@ -149,137 +199,6 @@ void Renderer::CollectGarbage() {
   if (world_ != nullptr) {
     world_->CollectGarbage(completed, frame_loop_.LastSubmittedValue());
   }
-}
-
-void Renderer::RecordInterFrameBarriers(VkCommandBuffer cmd) const {
-  // Depth is written by the depth prepass (occlusion path) or GBuffer pass
-  // and read by Hi-Z, lighting and transparent passes.
-  vkw::CmdImageBarrier(
-      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
-      VK_IMAGE_LAYOUT_GENERAL,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests | vkw::stage::kFragmentShader
-          | vkw::stage::kComputeShader,
-      vkw::access::kDepthStencilAttachmentWrite | vkw::access::kDepthStencilAttachmentRead
-          | vkw::access::kShaderSampledRead,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
-  for (std::size_t i = 0; i < kGBufferCount; ++i) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.GBufferImage(i), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                         vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
-                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
-  }
-  vkw::CmdImageBarrier(device_, cmd, targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                       vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
-                       vkw::stage::kColorAttachmentOutput,
-                       vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
-  vkw::CmdImageBarrier(
-      device_, cmd, shadow_pass_.Image(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
-      VK_IMAGE_LAYOUT_GENERAL,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests
-          | vkw::stage::kFragmentShader,
-      vkw::access::kDepthStencilAttachmentWrite | vkw::access::kShaderSampledRead,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
-  vkw::CmdImageBarrier(device_, cmd, targets_.AoImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                       vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
-                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
-  for (std::uint32_t mip = 0; mip < RenderTargets::kBloomMipCount; ++mip) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.BloomImage(mip), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                         vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite
-                             | vkw::access::kShaderSampledRead,
-                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite);
-  }
-  for (std::uint32_t index = 0; index < RenderTargets::kTaaHistoryCount; ++index) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.TaaImage(index), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                         vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead,
-                         vkw::stage::kColorAttachmentOutput | vkw::stage::kFragmentShader,
-                         vkw::access::kColorAttachmentWrite | vkw::access::kShaderSampledRead);
-  }
-  if (targets_.HiZAvailable()) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kComputeShader,
-                         vkw::access::kShaderStorageWrite | vkw::access::kShaderSampledRead,
-                         vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite);
-  }
-}
-
-void Renderer::RecordGBufferToLightingBarriers(VkCommandBuffer cmd) const {
-  for (std::size_t i = 0; i < kGBufferCount; ++i) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.GBufferImage(i), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                         vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
-  }
-  vkw::CmdImageBarrier(device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-                       vkw::access::kDepthStencilAttachmentWrite, vkw::stage::kFragmentShader,
-                       vkw::access::kShaderSampledRead);
-}
-
-void Renderer::RecordOcclusionPhase2Barriers(VkCommandBuffer cmd) const {
-  // Phase 2 loads the phase-1 GBuffer/depth attachments and writes newly
-  // visible geometry on top; make phase-1 writes and the Hi-Z depth reads
-  // visible before the second rendering scope.
-  for (std::size_t i = 0; i < kGBufferCount; ++i) {
-    vkw::CmdImageBarrier(device_, cmd, targets_.GBufferImage(i), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                         vkw::stage::kColorAttachmentOutput,
-                         vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
-  }
-  vkw::CmdImageBarrier(
-      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
-      VK_IMAGE_LAYOUT_GENERAL,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests | vkw::stage::kComputeShader,
-      vkw::access::kDepthStencilAttachmentWrite | vkw::access::kShaderSampledRead,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
-}
-
-void Renderer::RecordLightingToTransparentBarriers(VkCommandBuffer cmd) const {
-  vkw::CmdImageBarrier(device_, cmd, targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                       vkw::stage::kColorAttachmentOutput,
-                       vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
-  vkw::CmdImageBarrier(
-      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
-      VK_IMAGE_LAYOUT_GENERAL, vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
-}
-
-void Renderer::RecordSkyToTransparentBarriers(VkCommandBuffer cmd) const {
-  vkw::CmdImageBarrier(device_, cmd, targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                       vkw::stage::kColorAttachmentOutput,
-                       vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
-  vkw::CmdImageBarrier(
-      device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL,
-      VK_IMAGE_LAYOUT_GENERAL, vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite,
-      vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-      vkw::access::kDepthStencilAttachmentRead | vkw::access::kDepthStencilAttachmentWrite);
-}
-
-void Renderer::RecordTransparentToTonemapBarriers(VkCommandBuffer cmd) const {
-  vkw::CmdImageBarrier(device_, cmd, targets_.HdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                       vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
 }
 
 auto Renderer::PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
@@ -317,14 +236,14 @@ auto Renderer::PrepareFrameUniforms(std::uint32_t slot, const FrameInput &input,
     std::memcpy(uniforms.lighting.light_view_proj[i], glm::value_ptr(cascades.light_view_proj[i]),
                 sizeof(cascades.light_view_proj[i]));
   }
-  uniforms.lighting.shadow_params[0] = input.settings->shadow_enabled ? 1.0F : 0.0F;
+  uniforms.lighting.shadow_params[0] = input.settings->quality.shadow_enabled ? 1.0F : 0.0F;
   uniforms.lighting.shadow_params[2] = static_cast<float>(kShadowMapSize);
   uniforms.lighting.shadow_params[3] = static_cast<float>(kShadowCascadeCount);
   for (std::size_t i = 0; i < 3; ++i) {
     uniforms.lighting.cascade_splits[i] = cascades.splits[i];
     uniforms.lighting.cascade_texel[i] = cascades.texel_world[i];
   }
-  uniforms.lighting.env_params[0] = input.settings->env_intensity;
+  uniforms.lighting.env_params[0] = input.settings->environment.env_intensity;
   uniforms.lighting.env_params[1] = context_.Environment().prefilter_max_mip;
   if (!frame_resources_.WriteFrameUniforms(slot, uniforms)) {
     vkr::log::Error("failed to write frame uniform buffer");
@@ -356,18 +275,13 @@ auto Renderer::Render(FrameInput &input) -> Result {
     if (!targets_.Create(device_, allocator_, uploader_, frame_loop_.Extent(), gbuffer_formats_)) {
       return Result::kFailure;
     }
+    UpdateGraphTargetResources();
     prev_taa_view_proj_ = glm::mat4(1.0F);
     taa_history_index_ = 0;
     taa_sample_index_ = 0;
     taa_history_valid_ = false;
   }
   const std::uint32_t object_count = std::max(world_->ObjectHighWater(), 1U);
-  if (object_count > frame_resources_.Capacity() || object_count > world_->ObjectCapacity()) {
-    if (!EnsureDrawBuffers(object_count)) {
-      vkr::log::Error("failed to grow draw buffers for render world objects");
-      return Result::kFailure;
-    }
-  }
 
   FrameContext frame;
   const FrameBeginResult begin = frame_loop_.BeginFrame(device_, frame);
@@ -389,6 +303,21 @@ auto Renderer::Render(FrameInput &input) -> Result {
     vkr::log::Error("failed to upload local light buffer");
     return Result::kFailure;
   }
+  // Build the draw list after RecordUploads so meshes uploaded this frame are
+  // already active (important for the first frame and --capture).
+  draw_list_.Build(*world_, input.view.view, settings, gbuffer_pass_.WireframeAvailable());
+  const std::uint32_t bucket_count =
+      std::max(static_cast<std::uint32_t>(draw_list_.GpuBuckets().size()), 1U);
+  if (object_count > world_->ObjectCapacity()
+      || draw_list_.TotalCommandCapacity() > frame_resources_.ArgCapacity()
+      || draw_list_.TotalCountCapacity() > frame_resources_.CountCapacity()
+      || bucket_count > frame_resources_.BucketCapacity()) {
+    if (!EnsureDrawBuffers(object_count, draw_list_.TotalCommandCapacity(),
+                           draw_list_.TotalCountCapacity(), bucket_count)) {
+      vkr::log::Error("failed to grow draw buffers for render world objects");
+      return Result::kFailure;
+    }
+  }
   (void)profiler_.ReadPrevious(device_, frame.slot, pass_timings_);
   std::array<std::uint32_t, FrameResources::kCountEntryCount> gpu_counts{};
   if (frame_resources_.ReadStats(frame.slot, gpu_counts)) {
@@ -398,9 +327,9 @@ auto Renderer::Render(FrameInput &input) -> Result {
 
   const VkExtent2D extent = frame_loop_.Extent();
   const LightClusterGrid cluster_grid = ChooseLightClusterGrid(extent.width, extent.height);
-  const bool clusters_active = settings.clustered_lights && world_->LightCount() > 0
+  const bool clusters_active = settings.quality.clustered_lights && world_->LightCount() > 0
                                && world_->ClusterAddress(frame.slot) != 0;
-  const bool taa_active = settings.taa_enabled && settings.debug_mode == 0;
+  const bool taa_active = settings.quality.taa_enabled && settings.debug.debug_mode == 0;
   glm::mat4 render_projection = input.view.projection;
   glm::vec2 jitter_px(0.0F);
   if (taa_active) {
@@ -433,16 +362,17 @@ auto Renderer::Render(FrameInput &input) -> Result {
   frame_data.viewport_size[3] = 1.0F / frame_data.viewport_size[1];
   frame_data.misc[0] = static_cast<float>(input.time_seconds);
   frame_data.misc[1] = static_cast<float>(frames_presented_);
-  frame_data.misc[2] = static_cast<float>(settings.debug_mode);
-  frame_data.misc[3] = settings.exposure;
-  const bool sky_active = settings.sky_enabled && settings.debug_mode == 0;
-  const bool bloom_active =
-      settings.bloom_enabled && settings.bloom_intensity > 0.0F && settings.debug_mode == 0;
-  frame_data.post_params[0] = settings.sky_intensity;
-  frame_data.post_params[1] = settings.bloom_threshold;
-  frame_data.post_params[2] = bloom_active ? settings.bloom_intensity : 0.0F;
+  frame_data.misc[2] = static_cast<float>(settings.debug.debug_mode);
+  frame_data.misc[3] = settings.environment.exposure;
+  const bool sky_active = settings.environment.sky_enabled && settings.debug.debug_mode == 0;
+  const bool bloom_active = settings.environment.bloom_enabled
+                            && settings.environment.bloom_intensity > 0.0F
+                            && settings.debug.debug_mode == 0;
+  frame_data.post_params[0] = settings.environment.sky_intensity;
+  frame_data.post_params[1] = settings.environment.bloom_threshold;
+  frame_data.post_params[2] = bloom_active ? settings.environment.bloom_intensity : 0.0F;
   frame_data.post_params[3] = 0.0F;
-  const float *clear = settings.clear_color;
+  const float *clear = settings.environment.clear_color;
   frame_data.clear_color[0] = SrgbToLinear(clear[0]);
   frame_data.clear_color[1] = SrgbToLinear(clear[1]);
   frame_data.clear_color[2] = SrgbToLinear(clear[2]);
@@ -467,7 +397,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
   std::memcpy(frame_data.prev_view_proj, glm::value_ptr(prev_taa_view_proj),
               sizeof(frame_data.prev_view_proj));
   frame_data.taa_params[0] = taa_active && taa_history_valid_ ? 1.0F : 0.0F;
-  frame_data.taa_params[1] = std::clamp(settings.taa_blend, 0.01F, 1.0F);
+  frame_data.taa_params[1] = std::clamp(settings.quality.taa_blend, 0.01F, 1.0F);
   // Current projection jitter in NDC; the TAA shader adds it back after
   // reprojecting with the previous unjittered view-projection so static
   // pixels map to themselves and accumulate sub-pixel coverage.
@@ -479,151 +409,315 @@ auto Renderer::Render(FrameInput &input) -> Result {
     return Result::kFailure;
   }
 
-  const bool effective_wireframe = settings.wireframe && gbuffer_pass_.WireframeAvailable();
-  const bool use_occlusion = settings.occlusion_culling && targets_.HiZAvailable()
+  const bool effective_wireframe = settings.debug.wireframe && gbuffer_pass_.WireframeAvailable();
+  const bool use_occlusion = settings.quality.occlusion_culling && targets_.HiZAvailable()
                              && hiz_pass_.Available() && !effective_wireframe && world_->Ready()
                              && world_->VisibilityAddress(0) != 0
                              && world_->VisibilityAddress(1) != 0;
   const FrameResources::IndirectSet camera_indirect =
       use_occlusion ? FrameResources::IndirectSet::kOcclusion : FrameResources::IndirectSet::kCull;
-  draw_list_.Build(*world_, input.view.view, settings, gbuffer_pass_.WireframeAvailable());
   if (!draw_list_.Write(*world_, frame.slot)) {
     vkr::log::Error("failed to upload frame draw buffers");
+    return Result::kFailure;
+  }
+  if (!draw_list_.WriteBuckets(frame_resources_, frame.slot)) {
+    vkr::log::Error("failed to upload frame bucket table");
     return Result::kFailure;
   }
 
   profiler_.BeginFrame(cmd, frame.slot, device_);
 
-  RecordInterFrameBarriers(cmd);
+  // Build this frame's passes dynamically: skipped passes are simply not
+  // added, so conditional inputs (TAA off -> HDR source, debug shadow view)
+  // and ping-pong history need no precompiled graph or special-casing.
+  using Use = FrameGraph::ResourceUse;
+  constexpr VkPipelineStageFlags2 kColorOut = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr VkPipelineStageFlags2 kDepthAtt =
+      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  constexpr VkPipelineStageFlags2 kFrag = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  constexpr VkPipelineStageFlags2 kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  constexpr VkAccessFlags2 kColorWrite = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  constexpr VkAccessFlags2 kColorRW =
+      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  constexpr VkAccessFlags2 kDepthRW = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                      | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  constexpr VkAccessFlags2 kDepthWrite = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  constexpr VkAccessFlags2 kSampledRead = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+  constexpr VkAccessFlags2 kStorageWrite = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+  const auto color_use = [&](std::uint32_t res, bool write_only) -> Use {
+    return Use{
+        .resource = graph_resources_[res],
+        .stage = kColorOut,
+        .access = write_only ? kColorWrite : kColorRW,
+        .layout = VK_IMAGE_LAYOUT_GENERAL,
+    };
+  };
+  const auto sampled_use = [&](std::uint32_t res, VkPipelineStageFlags2 stage = kFrag) -> Use {
+    return Use{
+        .resource = graph_resources_[res],
+        .stage = stage,
+        .access = kSampledRead,
+        .layout = VK_IMAGE_LAYOUT_GENERAL,
+    };
+  };
 
-  if (clusters_active) {
-    light_cluster_pass_.Record(cmd, device_, frame_resources_, frame.slot,
-                               cluster_grid.cluster_count);
-    // The lighting and transparent fragment shaders read the cluster grid
-    // through its buffer device address.
-    vkw::CmdBufferBarrier(device_, cmd, world_->ClusterBuffer(frame.slot),
-                          vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite,
-                          vkw::stage::kFragmentShader, vkw::access::kShaderStorageRead);
-  }
+  std::vector<FrameGraph::Pass> passes;
+  passes.reserve(20);
+  const auto add_pass = [&passes](std::string_view name, std::vector<Use> uses,
+                                  std::function<void(VkCommandBuffer)> record) {
+    FrameGraph::Pass pass;
+    pass.name = name;
+    pass.uses = std::move(uses);
+    pass.record = std::move(record);
+    passes.push_back(std::move(pass));
+  };
 
-  profiler_.Write(cmd, frame.slot, 0, device_);
-  const bool shadow_active = settings.shadow_enabled || settings.debug_mode == 6;
+  const bool shadow_active = settings.quality.shadow_enabled || settings.debug.debug_mode == 6;
   RenderSettings cull_settings = settings;
-  cull_settings.shadow_enabled = shadow_active;
-  cull_pass_.RecordFrustum(cmd, device_, frame_resources_, frame.slot, *world_, draw_list_,
-                           cull_settings, !use_occlusion);
-  profiler_.Write(cmd, frame.slot, 1, device_);
-  if (shadow_active) {
-    shadow_pass_.Record(cmd, device_, frame_resources_, context_.Bindless(), *world_, frame.slot,
-                        cascades.light_view_proj);
-    // Shadow depth writes must be visible to fragment-stage sampling in
-    // lighting and transparent passes.
-    vkw::CmdImageBarrier(device_, cmd, shadow_pass_.Image(), VK_IMAGE_ASPECT_DEPTH_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kLateFragmentTests, vkw::access::kDepthStencilAttachmentWrite,
-                         vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
+  cull_settings.quality.shadow_enabled = shadow_active;
+
+  add_pass("cluster", {}, [&](VkCommandBuffer command) {
+    if (clusters_active) {
+      light_cluster_pass_.Record(command, device_, frame_resources_, frame.slot,
+                                 cluster_grid.cluster_count);
+      vkw::CmdBufferBarrier(device_, command, world_->ClusterBuffer(frame.slot),
+                            vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite,
+                            vkw::stage::kFragmentShader, vkw::access::kShaderStorageRead);
+    }
+    profiler_.Write(command, frame.slot, 0, device_);
+  });
+  add_pass("cull", {}, [&](VkCommandBuffer command) {
+    cull_pass_.RecordFrustum(command, device_, frame_resources_, frame.slot, *world_, draw_list_,
+                             cull_settings, !use_occlusion);
+    profiler_.Write(command, frame.slot, 1, device_);
+  });
+  {
+    std::vector<Use> uses;
+    if (shadow_active) {
+      uses.push_back(Use{
+          .resource = graph_resources_[kGraphShadow],
+          .stage = kDepthAtt,
+          .access = kDepthWrite | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+          .layout = VK_IMAGE_LAYOUT_GENERAL,
+      });
+    }
+    add_pass("shadow", std::move(uses), [&](VkCommandBuffer command) {
+      if (shadow_active) {
+        shadow_pass_.Record(command, device_, frame_resources_, context_.Bindless(), draw_list_,
+                            *world_, frame.slot, cascades.light_view_proj);
+      }
+      profiler_.Write(command, frame.slot, 2, device_);
+    });
   }
-  profiler_.Write(cmd, frame.slot, 2, device_);
+
   const std::uint64_t prev_visibility_address = world_->VisibilityAddress(visibility_parity_);
   const std::uint64_t current_visibility_address =
       world_->VisibilityAddress(visibility_parity_ ^ 1U);
   if (use_occlusion) {
-    // Phase 1: draw last frame's visible set into depth + GBuffer.
-    cull_pass_.RecordPrevious(cmd, device_, frame_resources_, frame.slot, *world_, draw_list_,
-                              prev_visibility_address);
-    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
-                         *world_, frame.slot, FrameResources::IndirectSet::kPrevious, false);
-    vkw::CmdImageBarrier(device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests,
-                         vkw::access::kDepthStencilAttachmentWrite, vkw::stage::kComputeShader,
-                         vkw::access::kShaderSampledRead);
-    // Build Hi-Z from phase-1 depth, then test all frustum objects and emit
-    // phase-2 draws for objects that were not already drawn.
-    hiz_pass_.Record(cmd, device_, targets_, extent);
-    vkw::CmdImageBarrier(device_, cmd, targets_.HiZImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kComputeShader, vkw::access::kShaderStorageWrite,
-                         vkw::stage::kComputeShader, vkw::access::kShaderSampledRead);
-    cull_pass_.RecordOcclusion(cmd, device_, frame_resources_, frame.slot, *world_, draw_list_,
-                               targets_.HiZView(), context_.Bindless().DummyNearestSampler(),
-                               targets_.HiZMipCount(), prev_visibility_address,
-                               current_visibility_address, true);
-    RecordOcclusionPhase2Barriers(cmd);
-  }
-  profiler_.Write(cmd, frame.slot, 3, device_);
-  if (use_occlusion) {
-    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
-                         *world_, frame.slot, FrameResources::IndirectSet::kOcclusion, true);
+    std::vector<Use> phase1_uses;
+    phase1_uses.push_back(color_use(kGraphGBuffer0, true));
+    phase1_uses.push_back(color_use(kGraphGBuffer1, true));
+    phase1_uses.push_back(color_use(kGraphGBuffer2, true));
+    phase1_uses.push_back(color_use(kGraphGBuffer3, true));
+    phase1_uses.push_back(Use{
+        .resource = graph_resources_[kGraphDepth],
+        .stage = kDepthAtt,
+        .access = kDepthWrite | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        .layout = VK_IMAGE_LAYOUT_GENERAL,
+    });
+    add_pass("gbuffer_phase1", std::move(phase1_uses), [&](VkCommandBuffer command) {
+      cull_pass_.RecordPrevious(command, device_, frame_resources_, frame.slot, *world_, draw_list_,
+                                prev_visibility_address);
+      gbuffer_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                           draw_list_, *world_, frame.slot, FrameResources::IndirectSet::kPrevious,
+                           false, effective_wireframe);
+    });
+    add_pass(
+        "hiz",
+        {sampled_use(kGraphDepth, kCompute), Use{.resource = graph_resources_[kGraphHiZ],
+                                                 .stage = kCompute,
+                                                 .access = kStorageWrite,
+                                                 .layout = VK_IMAGE_LAYOUT_GENERAL}},
+        [&](VkCommandBuffer command) { hiz_pass_.Record(command, device_, targets_, extent); });
+    add_pass("cull_occlusion", {sampled_use(kGraphHiZ, kCompute)}, [&](VkCommandBuffer command) {
+      cull_pass_.RecordOcclusion(command, device_, frame_resources_, frame.slot, *world_,
+                                 draw_list_, targets_.HiZView(),
+                                 context_.Bindless().DummyNearestSampler(), targets_.HiZMipCount(),
+                                 prev_visibility_address, current_visibility_address, true);
+      profiler_.Write(command, frame.slot, 3, device_);
+    });
+    std::vector<Use> phase2_uses;
+    phase2_uses.push_back(color_use(kGraphGBuffer0, false));
+    phase2_uses.push_back(color_use(kGraphGBuffer1, false));
+    phase2_uses.push_back(color_use(kGraphGBuffer2, false));
+    phase2_uses.push_back(color_use(kGraphGBuffer3, false));
+    phase2_uses.push_back(Use{
+        .resource = graph_resources_[kGraphDepth],
+        .stage = kDepthAtt,
+        .access = kDepthRW,
+        .layout = VK_IMAGE_LAYOUT_GENERAL,
+    });
+    add_pass("gbuffer_phase2", std::move(phase2_uses), [&](VkCommandBuffer command) {
+      gbuffer_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                           draw_list_, *world_, frame.slot, FrameResources::IndirectSet::kOcclusion,
+                           true, effective_wireframe);
+      profiler_.Write(command, frame.slot, 4, device_);
+    });
   } else {
-    gbuffer_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
-                         *world_, frame.slot, FrameResources::IndirectSet::kCull, false);
+    add_pass("hiz_skip", {},
+             [&](VkCommandBuffer command) { profiler_.Write(command, frame.slot, 3, device_); });
+    std::vector<Use> gbuffer_uses;
+    gbuffer_uses.push_back(color_use(kGraphGBuffer0, true));
+    gbuffer_uses.push_back(color_use(kGraphGBuffer1, true));
+    gbuffer_uses.push_back(color_use(kGraphGBuffer2, true));
+    gbuffer_uses.push_back(color_use(kGraphGBuffer3, true));
+    gbuffer_uses.push_back(Use{
+        .resource = graph_resources_[kGraphDepth],
+        .stage = kDepthAtt,
+        .access = kDepthWrite | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        .layout = VK_IMAGE_LAYOUT_GENERAL,
+    });
+    add_pass("gbuffer", std::move(gbuffer_uses), [&](VkCommandBuffer command) {
+      gbuffer_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                           draw_list_, *world_, frame.slot, FrameResources::IndirectSet::kCull,
+                           false, effective_wireframe);
+      profiler_.Write(command, frame.slot, 4, device_);
+    });
   }
-  RecordGBufferToLightingBarriers(cmd);
-  profiler_.Write(cmd, frame.slot, 4, device_);
-  ao_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), frame.slot);
-  vkw::CmdImageBarrier(device_, cmd, targets_.AoImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                       vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
-                       vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
-  profiler_.Write(cmd, frame.slot, 5, device_);
-  lighting_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(),
-                        shadow_pass_.ArrayView(), shadow_pass_.Sampler(), targets_.AoView(),
-                        frame.slot);
-  RecordLightingToTransparentBarriers(cmd);
+
+  add_pass("ao",
+           {sampled_use(kGraphGBuffer1), sampled_use(kGraphDepth),
+            Use{.resource = graph_resources_[kGraphAo],
+                .stage = kColorOut,
+                .access = kColorWrite,
+                .layout = VK_IMAGE_LAYOUT_GENERAL}},
+           [&](VkCommandBuffer command) {
+             ao_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                             frame.slot);
+             profiler_.Write(command, frame.slot, 5, device_);
+           });
+
+  {
+    std::vector<Use> lighting_uses;
+    for (std::uint32_t i = 0; i < 4; ++i) {
+      lighting_uses.push_back(sampled_use(kGraphGBuffer0 + i));
+    }
+    lighting_uses.push_back(sampled_use(kGraphDepth));
+    lighting_uses.push_back(sampled_use(kGraphShadow));
+    lighting_uses.push_back(sampled_use(kGraphAo));
+    lighting_uses.push_back(Use{.resource = graph_resources_[kGraphHdr],
+                                .stage = kColorOut,
+                                .access = kColorWrite,
+                                .layout = VK_IMAGE_LAYOUT_GENERAL});
+    add_pass("lighting", std::move(lighting_uses), [&](VkCommandBuffer command) {
+      lighting_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                            shadow_pass_.ArrayView(), shadow_pass_.Sampler(), targets_.AoView(),
+                            frame.slot);
+    });
+  }
+
   if (sky_active) {
-    sky_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(), frame.slot);
-    RecordSkyToTransparentBarriers(cmd);
+    add_pass("sky",
+             {Use{.resource = graph_resources_[kGraphHdr],
+                  .stage = kColorOut,
+                  .access = kColorRW,
+                  .layout = VK_IMAGE_LAYOUT_GENERAL},
+              Use{.resource = graph_resources_[kGraphDepth],
+                  .stage = kDepthAtt,
+                  .access = kDepthRW,
+                  .layout = VK_IMAGE_LAYOUT_GENERAL}},
+             [&](VkCommandBuffer command) {
+               sky_pass_.Record(command, device_, targets_, frame_resources_, context_.Bindless(),
+                                frame.slot);
+               profiler_.Write(command, frame.slot, 6, device_);
+             });
+  } else {
+    add_pass("lighting_finish", {},
+             [&](VkCommandBuffer command) { profiler_.Write(command, frame.slot, 6, device_); });
   }
-  profiler_.Write(cmd, frame.slot, 6, device_);
-  transparent_pass_.Record(cmd, device_, targets_, frame_resources_, context_.Bindless(),
-                           draw_list_, *world_, shadow_pass_.ArrayView(), shadow_pass_.Sampler(),
-                           targets_.AoView(), input.outlines, frame.slot, camera_indirect);
-  RecordTransparentToTonemapBarriers(cmd);
-  profiler_.Write(cmd, frame.slot, 7, device_);
+
+  add_pass("transparent",
+           {Use{.resource = graph_resources_[kGraphHdr],
+                .stage = kColorOut,
+                .access = kColorRW,
+                .layout = VK_IMAGE_LAYOUT_GENERAL},
+            Use{.resource = graph_resources_[kGraphDepth],
+                .stage = kDepthAtt,
+                .access = kDepthRW,
+                .layout = VK_IMAGE_LAYOUT_GENERAL},
+            sampled_use(kGraphShadow), sampled_use(kGraphAo)},
+           [&](VkCommandBuffer command) {
+             transparent_pass_.Record(
+                 command, device_, targets_, frame_resources_, context_.Bindless(), draw_list_,
+                 *world_, shadow_pass_.ArrayView(), shadow_pass_.Sampler(), targets_.AoView(),
+                 input.outlines, frame.slot, camera_indirect);
+             profiler_.Write(command, frame.slot, 7, device_);
+           });
 
   VkImageView scene_view = targets_.HdrView();
+  std::uint32_t scene_resource = kGraphHdr;
   std::uint32_t taa_write_index = 0;
   if (taa_active) {
     taa_write_index = taa_history_index_ ^ 1U;
-    // Depth attachment reads from transparent/sky/lighting must be visible to
-    // the TAA fragment shader's sampled depth fetch.
-    vkw::CmdImageBarrier(device_, cmd, targets_.DepthImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         vkw::stage::kEarlyFragmentTests | vkw::stage::kLateFragmentTests
-                             | vkw::stage::kFragmentShader,
-                         vkw::access::kDepthStencilAttachmentRead
-                             | vkw::access::kDepthStencilAttachmentWrite
-                             | vkw::access::kShaderSampledRead,
-                         vkw::stage::kFragmentShader, vkw::access::kShaderSampledRead);
-    taa_pass_.Record(cmd, device_, extent, targets_.HdrView(), targets_.DepthView(),
-                     targets_.TaaView(taa_history_index_), targets_.TaaView(taa_write_index),
-                     post_sampler_.Handle(), frame_resources_, context_.Bindless(), frame.slot);
-    // TAA resolve output feeds bloom prefilter and tonemap sampling.
-    vkw::CmdImageBarrier(device_, cmd, targets_.TaaImage(taa_write_index),
-                         VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_IMAGE_LAYOUT_GENERAL, vkw::stage::kColorAttachmentOutput,
-                         vkw::access::kColorAttachmentWrite, vkw::stage::kFragmentShader,
-                         vkw::access::kShaderSampledRead);
+    const std::uint32_t taa_old = kGraphTaa0 + taa_history_index_;
+    const std::uint32_t taa_new = kGraphTaa0 + taa_write_index;
+    add_pass("taa",
+             {sampled_use(kGraphHdr), sampled_use(kGraphDepth), sampled_use(taa_old),
+              Use{.resource = graph_resources_[taa_new],
+                  .stage = kColorOut,
+                  .access = kColorWrite,
+                  .layout = VK_IMAGE_LAYOUT_GENERAL}},
+             [&, taa_old, taa_new](VkCommandBuffer command) {
+               static_cast<void>(taa_old);
+               static_cast<void>(taa_new);
+               taa_pass_.Record(command, device_, extent, targets_.HdrView(), targets_.DepthView(),
+                                targets_.TaaView(taa_history_index_),
+                                targets_.TaaView(taa_write_index), post_sampler_.Handle(),
+                                frame_resources_, context_.Bindless(), frame.slot);
+             });
     scene_view = targets_.TaaView(taa_write_index);
-  }
-  if (bloom_active) {
-    bloom_pass_.Record(cmd, device_, targets_, frame_resources_, post_sampler_.Handle(), scene_view,
-                       frame.slot);
+    scene_resource = kGraphTaa0 + taa_write_index;
   }
 
-  vkw::CmdTransitionSwapchainToGeneral(device_, cmd, frame_loop_.Swapchain().Image());
-  tonemap_pass_.Record(cmd, device_, extent, scene_view, targets_.BloomView(0),
-                       post_sampler_.Handle(), shadow_pass_.ArrayView(),
-                       frame_loop_.Swapchain().ImageView(), frame_resources_, context_.Bindless(),
-                       frame.slot);
+  if (bloom_active) {
+    std::vector<Use> bloom_uses;
+    bloom_uses.push_back(sampled_use(scene_resource));
+    for (std::uint32_t i = 0; i < RenderTargets::kBloomMipCount; ++i) {
+      bloom_uses.push_back(Use{
+          .resource = graph_resources_[kGraphBloom0 + i],
+          .stage = kColorOut | kFrag,
+          .access = kColorRW | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+          .layout = VK_IMAGE_LAYOUT_GENERAL,
+      });
+    }
+    add_pass("bloom", std::move(bloom_uses), [&, scene_view](VkCommandBuffer command) {
+      bloom_pass_.Record(command, device_, targets_, frame_resources_, post_sampler_.Handle(),
+                         scene_view, frame.slot);
+    });
+  }
+
+  add_pass("tonemap",
+           {sampled_use(scene_resource), sampled_use(kGraphBloom0), sampled_use(kGraphShadow)},
+           [&, scene_view](VkCommandBuffer command) {
+             vkw::CmdTransitionSwapchainToGeneral(device_, command,
+                                                  frame_loop_.Swapchain().Image());
+             tonemap_pass_.Record(command, device_, extent, scene_view, targets_.BloomView(0),
+                                  post_sampler_.Handle(), shadow_pass_.ArrayView(),
+                                  frame_loop_.Swapchain().ImageView(), frame_resources_,
+                                  context_.Bindless(), frame.slot);
+             profiler_.Write(command, frame.slot, 8, device_);
+           });
+
+  frame_graph_.Execute(cmd, device_, passes);
+
+  // The swapchain is an external resource owned by the presentation engine;
+  // its overlay/capture/present synchronization stays outside the frame graph.
   // Tonemap -> overlay: the same swapchain image is read/written by the UI.
   vkw::CmdImageBarrier(device_, cmd, frame_loop_.Swapchain().Image(), VK_IMAGE_ASPECT_COLOR_BIT,
                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                        vkw::stage::kColorAttachmentOutput, vkw::access::kColorAttachmentWrite,
                        vkw::stage::kColorAttachmentOutput,
                        vkw::access::kColorAttachmentRead | vkw::access::kColorAttachmentWrite);
-  profiler_.Write(cmd, frame.slot, 8, device_);
   if (input.overlay != nullptr) {
     input.overlay->Record(cmd, device_, extent, frame_loop_.Swapchain().ImageView());
   }
@@ -631,7 +725,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
   std::optional<vkw::Buffer> capture_buffer;
   // Delay one-shot captures until the budgeted mesh upload queue has drained
   // so screenshots show the complete scene rather than a partial upload.
-  const bool want_capture = settings.capture_screenshot && !world_->HasPendingMeshUploads();
+  const bool want_capture = settings.debug.capture_screenshot && !world_->HasPendingMeshUploads();
   if (want_capture) {
     vkw::CmdImageBarrier(device_, cmd, frame_loop_.Swapchain().Image(), VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -682,7 +776,7 @@ auto Renderer::Render(FrameInput &input) -> Result {
     if (capture_buffer.has_value()) {
       capture_.Finish(device_, frame_loop_.Swapchain(), capture_buffer);
     }
-    input.settings->capture_screenshot = false;
+    input.settings->debug.capture_screenshot = false;
   }
   CollectGarbage();
   return Result::kPresented;
@@ -696,6 +790,8 @@ void Renderer::Shutdown() {
   draw_list_ = DrawList{};
   profiler_.Shutdown();
   frame_resources_.Shutdown();
+  frame_graph_.Reset();
+  graph_resources_.fill(FrameGraph::kInvalidResource);
   visibility_parity_ = 0;
   prev_taa_view_proj_ = glm::mat4(1.0F);
   taa_history_index_ = 0;

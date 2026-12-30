@@ -3,6 +3,9 @@ add_library(vkr_render STATIC
     src/Capture.cpp
     src/DrawList.cpp
     src/FrameResources.cpp
+    src/FrameGraph.cpp
+    src/MaterialRegistry.cpp
+    src/BuiltinMaterials.cpp
     src/PassLayouts.cpp
     src/Renderer.cpp
     src/RenderTargets.cpp
@@ -42,6 +45,7 @@ vkr_embed_spirv(vkr_render "${CMAKE_BINARY_DIR}/generated/render"
     passes/lighting.frag
     passes/shadow.frag
     passes/shadow.vert
+    passes/shadow_depth.frag
     passes/sky.frag
     passes/sky.vert
     passes/taa.frag

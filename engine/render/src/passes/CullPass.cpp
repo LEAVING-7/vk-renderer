@@ -17,9 +17,8 @@ struct CullPush {
   std::uint64_t items_address = 0;
   std::uint64_t args_address = 0;
   std::uint64_t counts_address = 0;
+  std::uint64_t buckets_address = 0;
   std::uint32_t item_count = 0;
-  std::uint32_t capacity = 0;
-  std::uint32_t transparent_count = 0;
   std::uint32_t hiz_mips = 0;
   std::uint32_t shadow_enabled = 0;
   std::uint32_t pad = 0;
@@ -31,9 +30,8 @@ static_assert(sizeof(CullPush) == 64);
 static_assert(offsetof(CullPush, items_address) == 0);
 static_assert(offsetof(CullPush, args_address) == 8);
 static_assert(offsetof(CullPush, counts_address) == 16);
-static_assert(offsetof(CullPush, item_count) == 24);
-static_assert(offsetof(CullPush, capacity) == 28);
-static_assert(offsetof(CullPush, transparent_count) == 32);
+static_assert(offsetof(CullPush, buckets_address) == 24);
+static_assert(offsetof(CullPush, item_count) == 32);
 static_assert(offsetof(CullPush, hiz_mips) == 36);
 static_assert(offsetof(CullPush, shadow_enabled) == 40);
 static_assert(offsetof(CullPush, prev_visibility_address) == 48);
@@ -70,12 +68,15 @@ void FinishCountAndArgsBarriers(VkCommandBuffer cmd, const vkw::Device &device,
 }
 
 void CopyStats(VkCommandBuffer cmd, const vkw::Device &device, const FrameResources &resources,
-               std::uint32_t slot, const vkw::Buffer &counts, bool copy_stats) {
+               std::uint32_t slot, const vkw::Buffer &counts, const DrawList &draw_list,
+               bool copy_stats) {
   if (!copy_stats) {
     return;
   }
-  vkw::CmdCopyBuffer(device, cmd, counts.Handle(), resources.StatsBuffer(slot).Handle(),
-                     counts.Size());
+  vkw::CmdCopyBuffer(
+      device, cmd, counts.Handle(), resources.StatsBuffer(slot).Handle(),
+      static_cast<VkDeviceSize>(FrameResources::kCountEntryCount) * sizeof(std::uint32_t),
+      static_cast<VkDeviceSize>(draw_list.StatsBase()) * sizeof(std::uint32_t), 0);
   // The timeline wait only orders the copy against the host later; make the
   // transfer write visible to host reads as well.
   vkw::CmdBufferBarrier(device, cmd, resources.StatsBuffer(slot).Handle(), vkw::stage::kTransfer,
@@ -128,11 +129,10 @@ void CullPass::RecordFrustum(VkCommandBuffer cmd, const vkw::Device &device,
         .items_address = render_world.CullItemAddress(slot),
         .args_address = resources.ArgAddress(slot, FrameResources::IndirectSet::kCull),
         .counts_address = resources.CountAddress(slot, FrameResources::IndirectSet::kCull),
+        .buckets_address = resources.BucketAddress(slot),
         .item_count = item_count,
-        .capacity = resources.Capacity(),
-        .transparent_count = draw_list.TransparentCount(),
         .hiz_mips = 0,
-        .shadow_enabled = settings.shadow_enabled ? 1U : 0U,
+        .shadow_enabled = settings.quality.shadow_enabled ? 1U : 0U,
     };
     vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, frustum_pipeline_.Handle());
     vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -142,7 +142,7 @@ void CullPass::RecordFrustum(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdDispatch(device, cmd, (item_count + kCullGroupSize - 1U) / kCullGroupSize);
   }
   FinishCountAndArgsBarriers(cmd, device, args, counts, dispatched);
-  CopyStats(cmd, device, resources, slot, counts, copy_stats);
+  CopyStats(cmd, device, resources, slot, counts, draw_list, copy_stats);
 }
 
 void CullPass::RecordPrevious(VkCommandBuffer cmd, const vkw::Device &device,
@@ -169,9 +169,8 @@ void CullPass::RecordPrevious(VkCommandBuffer cmd, const vkw::Device &device,
         .items_address = render_world.CullItemAddress(slot),
         .args_address = resources.ArgAddress(slot, FrameResources::IndirectSet::kPrevious),
         .counts_address = resources.CountAddress(slot, FrameResources::IndirectSet::kPrevious),
+        .buckets_address = resources.BucketAddress(slot),
         .item_count = item_count,
-        .capacity = resources.Capacity(),
-        .transparent_count = 0,
         .hiz_mips = 0,
         .shadow_enabled = 0,
         .prev_visibility_address = prev_visibility_address,
@@ -207,9 +206,8 @@ void CullPass::RecordOcclusion(VkCommandBuffer cmd, const vkw::Device &device,
         .items_address = render_world.CullItemAddress(slot),
         .args_address = resources.ArgAddress(slot, FrameResources::IndirectSet::kOcclusion),
         .counts_address = resources.CountAddress(slot, FrameResources::IndirectSet::kOcclusion),
+        .buckets_address = resources.BucketAddress(slot),
         .item_count = item_count,
-        .capacity = resources.Capacity(),
-        .transparent_count = draw_list.TransparentCount(),
         .hiz_mips = hiz_mips,
         .shadow_enabled = 0,
         .prev_visibility_address = prev_visibility_address,
@@ -224,7 +222,7 @@ void CullPass::RecordOcclusion(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdDispatch(device, cmd, (item_count + kCullGroupSize - 1U) / kCullGroupSize);
   }
   FinishCountAndArgsBarriers(cmd, device, args, counts, dispatched);
-  CopyStats(cmd, device, resources, slot, counts, copy_stats);
+  CopyStats(cmd, device, resources, slot, counts, draw_list, copy_stats);
 }
 
 }  // namespace vkr

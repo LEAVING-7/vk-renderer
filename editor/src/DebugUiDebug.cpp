@@ -143,35 +143,38 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
     ImGui::TextUnformatted("No directional light entity.");
   }
   ImGui::Text("%zu point, %zu spot lights (add in Scene window)", point_lights, spot_lights);
-  ImGui::Checkbox("Clustered local lights", &context.settings->clustered_lights);
-  ImGui::SliderFloat("exposure", &context.settings->exposure, 0.05F, 4.0F, "%.2f");
-  ImGui::SliderFloat("env intensity", &context.settings->env_intensity, 0.0F, 3.0F, "%.2f");
+  ImGui::Checkbox("Clustered local lights", &context.settings->quality.clustered_lights);
+  ImGui::SliderFloat("exposure", &context.settings->environment.exposure, 0.05F, 4.0F, "%.2f");
+  ImGui::SliderFloat("env intensity", &context.settings->environment.env_intensity, 0.0F, 3.0F,
+                     "%.2f");
   ImGui::Separator();
   ImGui::TextUnformatted("Rendering");
   RenderSettings &settings = *context.settings;
-  ImGui::Checkbox("Sky background", &settings.sky_enabled);
-  if (settings.sky_enabled) {
-    ImGui::SliderFloat("sky intensity", &settings.sky_intensity, 0.0F, 3.0F, "%.2f");
+  ImGui::Checkbox("Sky background", &settings.environment.sky_enabled);
+  if (settings.environment.sky_enabled) {
+    ImGui::SliderFloat("sky intensity", &settings.environment.sky_intensity, 0.0F, 3.0F, "%.2f");
   }
-  ImGui::Checkbox("Bloom", &settings.bloom_enabled);
-  if (settings.bloom_enabled) {
-    ImGui::SliderFloat("bloom threshold", &settings.bloom_threshold, 0.0F, 5.0F, "%.2f");
-    ImGui::SliderFloat("bloom intensity", &settings.bloom_intensity, 0.0F, 1.0F, "%.2f");
+  ImGui::Checkbox("Bloom", &settings.environment.bloom_enabled);
+  if (settings.environment.bloom_enabled) {
+    ImGui::SliderFloat("bloom threshold", &settings.environment.bloom_threshold, 0.0F, 5.0F,
+                       "%.2f");
+    ImGui::SliderFloat("bloom intensity", &settings.environment.bloom_intensity, 0.0F, 1.0F,
+                       "%.2f");
   }
-  ImGui::Checkbox("TAA", &settings.taa_enabled);
-  if (settings.taa_enabled) {
-    ImGui::SliderFloat("TAA blend", &settings.taa_blend, 0.02F, 0.5F, "%.2f");
+  ImGui::Checkbox("TAA", &settings.quality.taa_enabled);
+  if (settings.quality.taa_enabled) {
+    ImGui::SliderFloat("TAA blend", &settings.quality.taa_blend, 0.02F, 0.5F, "%.2f");
   }
-  ImGui::Checkbox("Shadows (CSM)", &settings.shadow_enabled);
-  ImGui::Checkbox("Hi-Z occlusion cull", &settings.occlusion_culling);
+  ImGui::Checkbox("Shadows (CSM)", &settings.quality.shadow_enabled);
+  ImGui::Checkbox("Hi-Z occlusion cull", &settings.quality.occlusion_culling);
   if (ImGui::Button("Capture screenshot (PPM)")) {
-    settings.capture_screenshot = true;
+    settings.debug.capture_screenshot = true;
   }
   ImGui::Checkbox("VSync", &settings.vsync);
   ImGui::Checkbox("ImGui demo window", &show_demo_);
   ImGui::Checkbox("Perf passes", &show_perf_);
   if (context.wireframe_available) {
-    ImGui::Checkbox("wireframe", &settings.wireframe);
+    ImGui::Checkbox("wireframe", &settings.debug.wireframe);
   } else {
     ImGui::TextUnformatted("wireframe: pipeline creation failed");
   }
@@ -179,9 +182,10 @@ void DebugUi::BuildDebugWindow(const UiContext &context) {
                                                     "Metallic",       "Roughness",  "Checker",
                                                     "Shadow cascades"};
   ImGui::SetNextItemWidth(190.0F);
-  ImGui::Combo("Debug view", &settings.debug_mode, kDebugViewNames, IM_ARRAYSIZE(kDebugViewNames));
+  ImGui::Combo("Debug view", &settings.debug.debug_mode, kDebugViewNames,
+               IM_ARRAYSIZE(kDebugViewNames));
   ImGui::SetNextItemWidth(190.0F);
-  ImGui::ColorEdit3("clear color", settings.clear_color);
+  ImGui::ColorEdit3("clear color", settings.environment.clear_color);
   ImGui::Text("UI scale: %.2f (window display scale)", ui_scale_);
   ImGui::TextUnformatted("C: switch camera   F1: toggle UI   ESC: quit");
   ImGui::PopItemWidth();

@@ -15,6 +15,7 @@
 #include "gpu/BindlessResources.hpp"
 #include "gpu/GpuCommon.hpp"
 #include "gpu/MaterialTable.hpp"
+#include "render/Material.hpp"
 #include "render/ShaderLayout.hpp"
 #include "vkw/Allocator.hpp"
 #include "vkw/Device.hpp"
@@ -110,7 +111,16 @@ struct InstanceDesc {
   MeshHandle mesh{};
   MaterialHandle material_override{};
   glm::mat4 transform{1.0F};
+  glm::vec4 custom{0.0F};  // per-object material parameters
   bool visible = true;
+};
+
+// Bindless indices resolved for a texture, used to fill custom material
+// parameter blocks that reference textures.
+struct TextureBinding {
+  std::uint32_t image_index = 0;
+  std::uint32_t sampler_index = 0;
+  bool valid = false;
 };
 
 enum class LightType : std::uint32_t {
@@ -161,8 +171,32 @@ class RenderWorld final {
   auto CreateTexture(const TextureData &data, const Sampler &sampler) -> TextureHandle;
   void DestroyTexture(TextureHandle handle, std::uint64_t retire_timeline_value);
 
+  // Built-in PBR material (parameter block described by MaterialDesc).
   auto CreateMaterial(const MaterialDesc &desc) -> MaterialHandle;
+  // Generic material of a registered type with a raw 256-byte parameter
+  // block (must be <= the type's param_size). Returns {} and logs on error.
+  auto CreateMaterial(MaterialTypeId type, std::span<const std::byte> params) -> MaterialHandle;
   void DestroyMaterial(MaterialHandle handle, std::uint64_t retire_timeline_value);
+
+  [[nodiscard]]
+  auto MaterialTypes() -> MaterialRegistry & {
+    return material_types_;
+  }
+
+  [[nodiscard]]
+  auto MaterialTypes() const -> const MaterialRegistry & {
+    return material_types_;
+  }
+
+  [[nodiscard]]
+  auto PbrMaterialType() const -> MaterialTypeId {
+    return pbr_type_;
+  }
+
+  // Resolves a texture handle to its bindless image/sampler indices (dummy
+  // fallbacks when the handle is invalid) for custom material parameters.
+  [[nodiscard]]
+  auto ResolveTexture(TextureHandle handle) const -> TextureBinding;
 
   auto CreateMesh(const MeshDesc &desc) -> MeshHandle;
   void DestroyMesh(MeshHandle handle, std::uint64_t retire_timeline_value);
@@ -172,6 +206,7 @@ class RenderWorld final {
   void SetTransform(InstanceHandle handle, const glm::mat4 &transform);
   void SetVisible(InstanceHandle handle, bool visible);
   void SetMaterialOverride(InstanceHandle handle, MaterialHandle material);
+  void SetCustom(InstanceHandle handle, const glm::vec4 &custom);
   void Remove(InstanceHandle handle, std::uint64_t retire_timeline_value);
 
   // --- Lights -------------------------------------------------------------
@@ -296,7 +331,8 @@ class RenderWorld final {
 
   // --- Accessors used by DrawList / passes --------------------------------
   struct GpuMaterialInfo {
-    AlphaMode alpha_mode = AlphaMode::kOpaque;
+    MaterialTypeId type = kInvalidMaterialTypeId;
+    BlendMode blend = BlendMode::kOpaque;
     bool double_sided = false;
     std::uint32_t table_index = 0;
   };
@@ -332,6 +368,7 @@ class RenderWorld final {
     MeshHandle mesh{};
     MaterialHandle material_override{};
     glm::mat4 transform{1.0F};
+    glm::vec4 custom{0.0F};
     bool visible = true;
     std::vector<std::uint32_t> object_slots;
   };
@@ -418,6 +455,9 @@ class RenderWorld final {
   void FreeMeshRanges(const RangeAllocator::Range &vertex_range,
                       const RangeAllocator::Range &index_range);
   void ReleaseEmptyArena(std::uint64_t retire_timeline_value);
+
+  MaterialRegistry material_types_;
+  MaterialTypeId pbr_type_ = kInvalidMaterialTypeId;
 
   GpuContext *context_ = nullptr;
   std::shared_ptr<SamplerCache> sampler_cache_;

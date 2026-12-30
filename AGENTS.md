@@ -52,13 +52,29 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
   - `RenderWorld`：渲染器侧场景，提供 `CreateMesh` / `CreateMaterial` /
     `CreateTexture` / `AddInstance` / `Remove` / `AddLight` 等句柄 API；内部维护共享
     vertex/index arena（区间分配、按预算帧内上传、扩容用 GPU copy）、逐纹理 bindless
-    槽位与共享 sampler 缓存、逐材质表项、稳定 object slot 的持久化 object buffer
-    （`InstanceData` + `CullItem` 双缓冲）与 ping-pong 可见性 buffer。
-  - `Renderer`：只接收 `FrameInput`（`RenderView`、extent、时间、`RenderSettings`、
+    槽位与共享 sampler 缓存、**材质类型注册表 `MaterialRegistry`**（内置 PBR 为第一个
+    类型，256 字节固定参数槽，`BuiltinMaterials` 提供内置 SPIR-V 与参数元数据）、
+    逐材质表项、稳定 object slot 的持久化 object buffer（`InstanceData` +
+    `CullItem` 双缓冲，`InstanceData::custom` 显式逐物体参数）与 ping-pong 可见性 buffer。
+  - `Material` / `MaterialRegistry`：`ShadingPath`（Deferred/Forward）、`BlendMode`、
+    `PassKind`（GBuffer/Shadow/Forward）、`MaterialTypeDesc`（SPIR-V variants、参数
+    布局/编辑元数据、形变/阴影变体声明）；`vkr_add_material` CMake helper 从只写
+    `EvaluateSurface` 钩子的材质 GLSL 生成各 pass 包装入口并嵌入 SPIR-V（模板位于
+    `shaders/include/vkr/`）。
+  - `DrawList`：动态绘制桶取代固定 `DrawCategory`；桶键为解析后的 per-pass pipeline
+    配置（材质类型、blend、cull/front），`CullItem` 按 pass 保存桶号，`FrameResources`
+    的 GPU 桶表按 pass region 前缀和布局；透明物体按深度排序后把相邻同 pipeline 合为
+    固定槽段（最坏退化为逐物体 draw）。
+  - `FrameGraph`：每帧按 pass 声明的 `ResourceUse`（stage/access/layout）对图像/buffer
+    自动推导 barrier，维护跨帧资源状态并支持条件 pass 的动态输入与 ping-pong 历史；
+    暂不涉及资源别名/pass 重排/异步计算，swapchain overlay/capture 等外部同步仍在
+    `Renderer` 显式处理。
+  - `Renderer`：只接收 `FrameInput`（`RenderView`、extent、时间、`RenderProfile`、
     通用 `RenderOverlay*`、outline 的 `InstanceHandle` 列表）并接收 `RenderWorld&`；
-    不持有 `Scene`/ECS，不构建 UI。
-  - `RenderView`/`RenderTypes`：view/projection/eye/near/far 与 `RenderSettings`、
-    `RenderTargetHandle` 等渲染接口类型。
+    不持有 `Scene`/ECS，不构建 UI。`RenderProfile` 拆为 `QualitySettings` /
+    `EnvironmentProfile` / `DebugSettings`（旧名 `RenderSettings` 保留为 alias）。
+  - `RenderView`/`RenderTypes`：view/projection/eye/near/far 与 `RenderProfile`
+    （画质/环境/调试三级配置）、`RenderTargetHandle` 等渲染接口类型。
   - `Overlay`：`RenderOverlay` 抽象接口（editor 的 `ImGuiOverlay` 实现它）。
   - `RenderTargets`（含 Hi-Z mip 链、5 级 Bloom 降采样链与两份 TAA history ping-pong 目标）、
     `FrameResources`、`DrawList`、`PassLayouts`、`ShadowCascades`、`Capture`、`Taa`（Halton
@@ -67,7 +83,7 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
     `RangeAllocator` 增量分配区间，顶点/索引保持 mesh 内相对值，`CullItem.vertex_offset`
     与 indirect 命令传递偏移；`Renderer` 在帧命令缓冲开头调用
     `RenderWorld::RecordUploads`，按每帧 6 MiB 预算从每槽位 staging buffer 分批上传，
-    上传完成前实例在 `DrawList` 中保持 inactive。
+    `DrawList` 在 `RecordUploads` 之后构建，上传完成前实例在 `DrawList` 中保持 inactive。
 - `vkr_world`：EnTT ECS 世界与渲染桥：
   - `Components.hpp`：`StableId`、`Name`、`LocalTransform`、`WorldTransform`、
     `Parent`/`Children`、`Visibility`、`DirtyTransform`、`MeshRenderer`
@@ -257,9 +273,9 @@ engine/
   gpu/        GpuContext/GpuProfiler/EnvironmentBaker/MaterialTable/Screenshot/GpuCommon
               （FrameLoop/BindlessResources 头文件为 vkwrap 类型 alias）
   asset/      AssetId/AssetRegistry/ModelData/GltfLoader/TextureLoader/EnvironmentBaker
-  render/     RenderWorld/Renderer/RenderView(RenderTypes)/Overlay/RenderTargets/
-              FrameResources/DrawList/PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa/
-              LightClusters
+  render/     RenderWorld/Renderer/RenderView(RenderTypes)/RenderProfile/Overlay/RenderTargets/
+              FrameResources/FrameGraph/DrawList/Material+MaterialRegistry/BuiltinMaterials/
+              PassLayouts/ShadowCascades/Capture/ShaderLayout/Taa/LightClusters
               include/render/passes/ 与 src/passes/ 各渲染 pass（Cull/Shadow/HiZ/GBuffer/
               Ao/LightCluster/Lighting/Sky/Transparent/Taa/Bloom/Tonemap）
   world/      Components/World/Transform/TransformSystem/RenderSync/Serialization/
@@ -277,9 +293,11 @@ assets/       animated_cube 示例模型（cube.gltf / cube.bin）；feature_tes
 shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
               material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl、cluster.glsl
+  include/vkr/ surface.glsl 与 vertex/shadow/gbuffer/forward 材质 pass 模板
   passes/     cull_frustum.comp/cull_previous.comp/cull_occlusion.comp/hiz_downsample.comp、
-              cluster_build.comp、shadow/gbuffer/ao/lighting/sky/forward/highlight/taa/bloom/
-              tonemap 与 bake_irradiance/prefilter/dfg + fullscreen.vert
+              cluster_build.comp、shadow(含 shadow_depth.frag 默认深度阴影)/gbuffer/ao/
+              lighting/sky/forward/highlight/taa/bloom/tonemap 与 bake_irradiance/prefilter/dfg
+              + fullscreen.vert
 third_party/  vkwrap / SDL / cgltf / glm / libspng / zlib / imgui / entt / glaze / doctest 子模块
 tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 ```
@@ -345,18 +363,29 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   object slot 先进入待回收队列，等提交 timeline 完成后才复用并清零可见性 buffer。
   对象 buffer 与 FrameResources 间接绘制 buffer 容量按 2 的幂倍增
   （`core/Grow.hpp::GrowCapacity`，最小 64）。只有最终 Shutdown 才会 `vkDeviceWaitIdle`。
-- **帧首/帧间同步**：`Renderer` 在每个帧命令缓冲开头插入上一帧到当前帧的 image barrier
-  （depth/GBuffer/HDR/shadow/AO/Bloom/TAA history/Hi-Z）；各 pass 之间的 barrier 统一在
-  `Renderer::Record` 系列函数里书写：LightCluster（cluster grid compute write→fragment
-  storage read）、Cull→Shadow（cull args/count buffer 的 compute write →
-  `DRAW_INDIRECT` indirect read）、Shadow→采样、Phase1→Hi-Z compute depth read、
-  Hi-Z→OcclusionCull、OcclusionCull→Phase2/Transparent、GBuffer→AO/Lighting、
-  Lighting→Transparent（含 HDR COLOR_ATTACHMENT_READ 与 depth 读写）、
-  Lighting→Sky→Transparent、Transparent→TAA/Bloom/Tonemap、TAA 内部 depth/HDR 采样与
-  输出写→采样、Bloom 内部各 mip 读写、Tonemap→Overlay、Overlay→capture transfer、
-  capture→present。
-  `HiZPass` 内部在每个 mip dispatch 后对刚写入的 mip 插入 storage write→sampled read
-  barrier。swapchain、HDR、TAA 与 cull/Hi-Z 路径均已通过 synchronization validation。
+- **材质与绘制桶**：材质表每槽固定 256 字节（PBR 占前 176 字节），shader 用
+  `MaterialBuffer(addr + index*256)` 解释；材质类型注册后 `CreateMaterial(type, params)`
+  写入原始参数块，PBR `CreateMaterial(MaterialDesc)` 保留为内置类型参数构造。PBR 使用
+  `shaders/passes/gbuffer.*` 等仓库 shader；自定义材质通过 `vkr_add_material` 只写
+  `EvaluateSurface`，由 `shaders/include/vkr/` 模板生成各 pass 入口（示例见
+  `games/sample/shaders/dissolve.glsl`）。`InstanceData::custom` 提供逐物体 vec4 参数
+  （`InstanceDesc::custom` / `RenderWorld::SetCustom`）。阴影默认使用无采样 depth-only
+  pipeline，masked/deform/custom-shadow 材质按类型懒创建专属阴影 pipeline；`shadow.frag`
+  对 alpha mask 材质做 base color 采样 discard。
+- **动态桶与剔除**：`DrawList` 每帧按材质类型/blend/cull/mirrored 生成 GBuffer、Forward
+  （透明段固定槽）和 Shadow 桶，CPU 前缀和算出各桶 arg/count 区间并上传 GPU 桶表；
+  `cull_*.comp` 仅按 `CullItem` 的 per-pass 桶号查表写 indirect args/counts，不感知类别；
+  三套 indirect 集合（Cull/Previous/Occlusion）共用同一桶表布局，阴影三次级联按固定
+  stride 分区，统计计数器位于桶计数之后并只拷贝 16 项到 stats buffer。
+- **FrameGraph 与同步**：`Renderer` 每帧按启用的 pass 动态构建 `FrameGraph::Pass` 列表
+  （条件 TAA/Bloom/Sky、debug view 6 强制阴影、TAA history ping-pong 等），`FrameGraph`
+  维护跨帧资源依赖状态并按 `ResourceUse` 逐资源发 image/buffer barrier（布局全 GENERAL）；
+  swapchain acquire/present/overlay/capture 仍作为外部资源由 Renderer 显式同步；
+  cull buffer、cluster buffer 等 pass 内部/BDA 同步仍在各自 pass 内完成。
+- **帧首/帧间同步**：`Renderer` 在帧首插入 swapchain/外部转换；`FrameGraph` 自动生成
+  深度/GBuffer/HDR/shadow/AO/Bloom/TAA history/Hi-Z 等跨帧与 pass 间依赖（包括
+  occlusion phase1→Hi-Z→cull→phase2、Lighting/Sky→Transparent、TAA→Bloom/Tonemap）；
+  cull args/count 的 compute write→draw indirect 屏障由 `CullPass` 内部负责。
 - **绑定模型**：三个 descriptor set：
   - Set 0 Frame（每槽位 3 个 UBO：Camera/Frame/Lighting，256 字节对齐子区段）；
   - Set 1 Pass（**push descriptors**，所有 pass 共用布局：binding 0-4 GBuffer RT0-3 +
@@ -367,7 +396,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   - Set 2 Bindless（sampled 2D images[1024]、storage images[64]、storage buffers[64]、
     samplers[1024]、sampled cube images[64]，update-after-bind + partially-bound，槽位由
     带 generation 的 `SlotPool` 管理，槽位 0 为 dummy）。
-  - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 176 字节），通过
+  - 材质表是全局 host-visible SSBO（`MaterialTable`，4096 项 × 256 字节固定参数槽；
+    内置 PBR 参数块占前 176 字节，shader 以 `addr + index * 256` 解释），通过
     buffer device address 写入 `FrameData.material_table`；`FrameData` 另含
     `post_params`（sky/bloom 参数）、`prev_view_proj`（上一帧未 jitter 的 view-projection）
     与 `taa_params`（history 有效标志、当前帧混合权重、当前 NDC jitter 补偿）；
@@ -392,17 +422,19 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
     RT0 `R8G8B8A8_SRGB`（base color rgb + 材质 AO）、RT1 `A2B10G10R10_UNORM`
     （八面体法线 xy + roughness + flags）、RT2 `R8G8B8A8_UNORM`（metallic、clearcoat、
     clearcoat roughness、标量 F0）、RT3 `B10G11R11_UFLOAT`（emissive）、D32 深度。
-  - 单个 GBuffer pipeline 通过动态 `CULL_MODE`/`FRONT_FACE` 覆盖 opaque/double-sided/
-    mirrored 批次，wireframe 为独立 polygon-line pipeline。glTF CCW 前向面在 Y 翻转
-    投影下按 `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
+  - GBuffer pipeline 按材质类型懒创建并通过动态 `CULL_MODE`/`FRONT_FACE` 覆盖
+    opaque/double-sided/mirrored 批次，wireframe 在录制时替换 polygon-line pipeline。
+    glTF CCW 前向面在 Y 翻转投影下按 `VK_FRONT_FACE_COUNTER_CLOCKWISE` 处理。
   - GPU 剔除（`CullPass`）：`DrawList` 不做 CPU 视锥剔除，按稳定 object slot 上传
     primitive 级包围球/紧致 AABB（空槽/隐藏/不可见实例带 inactive flag 保留槽位）。
     frustum compute 对相机与 3 个阴影级联分别做包围球测试，用原子计数器把 indirect
-    命令紧凑写入按 category 与逐级联阴影分区的共享 args buffer；transparent 分类保留
-    CPU 远近排序位置，以固定 count + 每条命令 `instanceCount=0/1` 保序剔除。所有几何/
-    阴影/透明绘制使用 `vkCmdDrawIndexedIndirectCount`。`excluded_from_fit` 的 ground
-    辅助几何带 `kCullFlagNoShadowCast`，只接收阴影不写入级联阴影贴图，避免巨大地形辅助
-    网格产生异常自阴影。
+    命令紧凑写入按动态桶表与逐级联阴影分区的共享 args buffer；透明物体按深度排序后
+    相邻同 pipeline 合为固定槽段，以固定 count + 每条命令 `instanceCount=0/1` 保序剔除。
+    所有几何/阴影/透明/forward 绘制使用 `vkCmdDrawIndexedIndirectCount`。
+    `excluded_from_fit` 的 ground 辅助几何带 `kCullFlagNoShadowCast`，只接收阴影不写入
+    级联阴影贴图，避免巨大地形辅助网格产生异常自阴影。
+  - 阴影 pass 的默认桶使用无采样的 depth-only pipeline，alpha mask/deform/custom-shadow
+    材质按类型使用注册的 shadow 变体；`shadow.frag` 对 mask 材质采样 base color 并 discard。
   - 两阶段 Hi-Z 遮挡剔除：`cull_previous.comp` 先按上一帧可见性生成 phase 1 列表，
     GBuffer 第一遍绘制这些物体（写 depth + GBuffer）；`HiZPass` 用 compute 生成
     R32_SFLOAT 最大深度金字塔（mip0 1:1 拷贝 depth，后续每级取 2x2 及奇数边沿最大值，
@@ -503,6 +535,11 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 以下按设计文档路线记录，当前未实现或仅为近似实现：
 
+- [ ] **渲染器抽象后续**：动态桶、材质注册表/256 字节参数槽、`vkr_add_material`
+  表面钩子模板、`RenderProfile` 三级拆分与动态 `FrameGraph` 已落地；尚未实现材质参数/
+  `EnvironmentProfile` 的独立资产序列化与 `.vkrscene` 升版（当前环境配置仅在内存中
+  通过 `RenderProfile` 传递）、编辑器按参数元数据自动生成控件、自定义后处理链
+  （HDR/LDR 插入点）、材质顶点形变 `DeformVertex` 与包围盒扩张自动接入。
 - [ ] **资产稳定 ID / Cooker / 流式取消**：`tools/cooker`（glTF→`.mesh/.tex/.mat/.prefab`
   + manifest、meshoptimizer 网格优化/量化、KTX2 纹理压缩、热重载与文件监视）尚未实现；
   `AssetId` 仍是路径哈希，`RequestLoad` 异步加载不可取消；当前 `AssetRegistry` 加载原始
@@ -514,8 +551,8 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   聚光阴影贴图，并可按需细化簇（可配置 tile/slice、更紧的 cone-AABB 判定）。
 - [ ] **TAA 动态/透明 motion vector · 自动曝光**：TAA 已实现相机 reprojection、邻域裁剪
   与 edge-preserving 深度 disocclusion，但动态物体与透明尚无逐物体 motion vector；
-  独立自动曝光 pass 尚未实现，曝光仍由 `RenderSettings::exposure` 手动传入并在 tonemap
-  中完成 ACES。
+  独立自动曝光 pass 尚未实现，曝光仍由 `EnvironmentProfile::exposure` 手动传入并在
+  tonemap 中完成 ACES。
 - [ ] **移动端优化**：Vulkan 1.4 dynamic rendering local read 合并 GBuffer/Lighting，
   允许 GBuffer 作为 transient attachment；提供关闭 AO 等邻域效果的开关，并在真机测带宽，
   必要时再评估 forward+。
@@ -535,6 +572,12 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 ## 验证与约定补充
 
+- **自定义材质**：`vkr_add_material(target NAME <name> SURFACE <file> PASSES gbuffer shadow
+  [PARAM_SIZE n] [BLEND opaque|masked|blend] [DOUBLE_SIDED])` 生成
+  `vkr_material_<name>.h`（`vkr::generated::MakeMaterialType_<name>()`），材质文件只实现
+  `bool EvaluateSurface(SurfaceInput, uint64_t params, out MaterialSurface)`；参数块使用
+  `std140/scalar` buffer_reference 从 `params` 地址读取，不能声明为 `const` 引用类型。
+  示例 `games/sample/shaders/dissolve.glsl`（程序化溶解、unlit、masked shadow）。
 - **自动化测试**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
   `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`）并通过 CTest 运行（World/TransformSystem/
   序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/TAA jitter/LightCluster 网格

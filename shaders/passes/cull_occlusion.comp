@@ -95,11 +95,13 @@ void main() {
     CullItemBuffer items = CullItemBuffer(pc.items_address);
     IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
     CountBuffer counts = CountBuffer(pc.counts_address);
+    const BucketTableHeader header = LoadBucketHeader();
+    BucketArrayBuffer buckets = BucketArrayBuffer(pc.buckets_address + 32ul);
     VisibilityBuffer prev_visibility = VisibilityBuffer(pc.prev_visibility_address);
     VisibilityBuffer current_visibility = VisibilityBuffer(pc.current_visibility_address);
 
     if (index == 0u) {
-        counts.counts[kTransparentCategory] = pc.transparent_count;
+        InitFixedBucketCounts(counts, header, buckets);
     }
     if (index >= pc.item_count) {
         return;
@@ -124,25 +126,34 @@ void main() {
     const bool prev_visible = prev_visibility.visible[index] != 0u;
 
     IndirectCommand command = MakeCommand(item, index);
-    if (item.category == kTransparentCategory) {
-        if (item.local_index < pc.capacity) {
+
+    if (item.gbuffer_bucket != kNoBucket) {
+        if (visible) {
+            // Objects already drawn in phase 1 (previous-frame visible) only
+            // need phase 2 submission when they newly became visible.
+            if (!prev_visible) {
+                const GpuBucket bucket = buckets.buckets[item.gbuffer_bucket];
+                const uint slot = atomicAdd(counts.counts[bucket.count_index], 1u);
+                if (slot < bucket.capacity) {
+                    args.commands[bucket.arg_offset + slot] = command;
+                }
+            }
+            atomicAdd(counts.counts[header.stats_base], 1u);
+            atomicAdd(counts.counts[header.stats_base + 1u], item.index_count / 3u);
+        }
+    }
+
+    // Fixed transparent slots must always be rewritten so stale commands from
+    // previous frames are not reused: invisible items get instance_count 0.
+    if (item.forward_bucket != kNoBucket) {
+        const GpuBucket bucket = buckets.buckets[item.forward_bucket];
+        if (item.local_index < bucket.capacity) {
             command.instance_count = visible ? 1u : 0u;
-            args.commands[kTransparentCategory * pc.capacity + item.local_index] = command;
+            args.commands[bucket.arg_offset + item.local_index] = command;
         }
         if (visible) {
-            atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
-            atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+            atomicAdd(counts.counts[header.stats_base], 1u);
+            atomicAdd(counts.counts[header.stats_base + 1u], item.index_count / 3u);
         }
-    } else if (visible) {
-        // Objects already drawn in phase 1 (previous-frame visible) only need
-        // to be submitted in phase 2 when they newly became visible this frame.
-        if (!prev_visible) {
-            const uint slot = atomicAdd(counts.counts[item.category], 1u);
-            if (slot < pc.capacity) {
-                args.commands[item.category * pc.capacity + slot] = command;
-            }
-        }
-        atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
-        atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
     }
 }

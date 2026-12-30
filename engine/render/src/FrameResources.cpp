@@ -69,24 +69,35 @@ void FrameResources::Shutdown() {
     for (vkw::Buffer &buffer : buffers.counts) {
       buffer.Reset();
     }
+    buffers.buckets.Reset();
     buffers.stats.Reset();
   }
   descriptor_pool_.Reset();
-  draw_capacity_ = 0;
+  arg_capacity_ = 0;
+  count_capacity_ = 0;
+  bucket_capacity_ = 0;
   initialized_ = false;
 }
 
 auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocator &allocator,
-                                        DeletionQueue &deletion, std::uint32_t capacity,
+                                        DeletionQueue &deletion, std::uint32_t arg_capacity,
+                                        std::uint32_t count_capacity, std::uint32_t bucket_capacity,
                                         std::uint64_t retire_timeline_value) -> bool {
-  capacity = std::max(capacity, 1U);
-  if (capacity <= draw_capacity_) {
+  const std::uint32_t new_arg_capacity = std::max(GrowCapacity(arg_capacity), arg_capacity_);
+  const std::uint32_t new_count_capacity = std::max(GrowCapacity(count_capacity), count_capacity_);
+  const std::uint32_t new_bucket_capacity =
+      std::max(GrowCapacity(bucket_capacity), bucket_capacity_);
+  if (new_arg_capacity == arg_capacity_ && new_count_capacity == count_capacity_
+      && new_bucket_capacity == bucket_capacity_) {
     return true;
   }
-  const std::uint32_t new_capacity = GrowCapacity(capacity);
   const VkDeviceSize arg_bytes =
-      static_cast<VkDeviceSize>(kArgCount) * new_capacity * sizeof(VkDrawIndexedIndirectCommand);
-  const VkDeviceSize count_bytes = CountBufferBytes();
+      static_cast<VkDeviceSize>(new_arg_capacity) * sizeof(VkDrawIndexedIndirectCommand);
+  const VkDeviceSize count_bytes =
+      static_cast<VkDeviceSize>(new_count_capacity) * sizeof(std::uint32_t);
+  const VkDeviceSize bucket_bytes =
+      sizeof(BucketTableHeader)
+      + static_cast<VkDeviceSize>(new_bucket_capacity) * sizeof(GpuBucketEntry);
 
   // Build all replacement buffers first; any failure discards only the fresh
   // allocations and leaves the current slot buffers untouched.
@@ -112,6 +123,13 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
         return false;
       }
     }
+    slot.buckets = allocator.CreateBuffer(vkw::HostBufferDesc(
+        bucket_bytes,
+        VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
+    if (!slot.buckets || slot.buckets.Mapped() == nullptr || slot.buckets.Address() == 0) {
+      vkr::log::Error("failed to create bucket table buffer");
+      return false;
+    }
     slot.stats =
         allocator.CreateBuffer(vkw::HostBufferDesc(count_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
     if (!slot.stats || slot.stats.Mapped() == nullptr) {
@@ -125,10 +143,12 @@ auto FrameResources::EnsureDrawCapacity(const vkw::Device &device, vkw::Allocato
     }
   }
 
-  const bool had_buffers = draw_capacity_ > 0;
+  const bool had_buffers = arg_capacity_ > 0 || count_capacity_ > 0 || bucket_capacity_ > 0;
   auto retired = std::make_shared<std::array<DrawBuffers, kSlotCount>>(std::move(draw_buffers_));
   draw_buffers_ = std::move(fresh);
-  draw_capacity_ = new_capacity;
+  arg_capacity_ = new_arg_capacity;
+  count_capacity_ = new_count_capacity;
+  bucket_capacity_ = new_bucket_capacity;
   if (had_buffers) {
     deletion.Defer(retire_timeline_value, [retired]() {});
   }
@@ -141,6 +161,22 @@ auto FrameResources::WriteFrameUniforms(std::uint32_t slot, const FrameUniforms 
     return false;
   }
   return slots_[slot].frame_ubo.Write(std::span(&uniforms, 1));
+}
+
+auto FrameResources::WriteBucketTable(std::uint32_t slot, const BucketTableHeader &header,
+                                      std::span<const GpuBucketEntry> buckets) -> bool {
+  if (slot >= draw_buffers_.size() || !draw_buffers_[slot].buckets
+      || draw_buffers_[slot].buckets.Mapped() == nullptr || buckets.size() > bucket_capacity_) {
+    return false;
+  }
+  auto *mapped = static_cast<std::byte *>(draw_buffers_[slot].buckets.Mapped());
+  std::memcpy(mapped, &header, sizeof(header));
+  if (!buckets.empty()) {
+    std::memcpy(mapped + sizeof(BucketTableHeader), buckets.data(), buckets.size_bytes());
+  }
+  const VkDeviceSize written = sizeof(BucketTableHeader)
+                               + static_cast<VkDeviceSize>(buckets.size()) * sizeof(GpuBucketEntry);
+  return draw_buffers_[slot].buckets.Flush(0, written);
 }
 
 auto FrameResources::ReadStats(std::uint32_t slot, std::array<std::uint32_t, kCountEntryCount> &out)

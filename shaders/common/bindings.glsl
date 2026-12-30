@@ -67,6 +67,7 @@ struct InstanceData {
     uint pad0;
     uint pad1;
     uint pad2;
+    vec4 custom;  // per-object material parameters
 };
 
 struct SceneLightData {

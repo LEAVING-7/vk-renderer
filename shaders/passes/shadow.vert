@@ -13,8 +13,14 @@ layout(push_constant) uniform ShadowPush {
 } pc;
 
 layout(location = 0) in vec3 in_position;
+layout(location = 2) in vec2 in_uv;
+
+layout(location = 0) out vec2 v_uv;
+layout(location = 1) flat out uint v_material_index;
 
 void main() {
     const InstanceData instance = InstanceBuffer(frame.instance_table).instances[gl_InstanceIndex];
+    v_uv = in_uv;
+    v_material_index = instance.material_index;
     gl_Position = pc.light_view_proj * instance.model * vec4(in_position, 1.0);
 }

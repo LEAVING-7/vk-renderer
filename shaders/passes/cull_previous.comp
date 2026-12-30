@@ -11,9 +11,9 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // Phase-1 command preparation for temporal occlusion culling: emit indirect
-// draws for objects that were visible in the previous frame. Those draws fill
-// depth + GBuffer first; Hi-Z is built from that depth and the remaining
-// objects are tested and appended in phase 2.
+// draws for opaque GBuffer objects that were visible in the previous frame.
+// Those draws fill depth + GBuffer first; Hi-Z is built from that depth and
+// the remaining objects are tested and appended in phase 2.
 void main() {
     const uint index = gl_GlobalInvocationID.x;
     if (index >= pc.item_count) {
@@ -22,19 +22,21 @@ void main() {
     CullItemBuffer items = CullItemBuffer(pc.items_address);
     IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
     CountBuffer counts = CountBuffer(pc.counts_address);
+    BucketArrayBuffer buckets = BucketArrayBuffer(pc.buckets_address + 32ul);
 
     const CullItem item = items.items[index];
     if ((item.flags & kCullFlagInactive) != 0u) {
         return;
     }
-    if (item.category == kTransparentCategory) {
+    if (item.gbuffer_bucket == kNoBucket) {
         return;
     }
     if (VisibilityBuffer(pc.prev_visibility_address).visible[index] == 0u) {
         return;
     }
-    const uint slot = atomicAdd(counts.counts[item.category], 1u);
-    if (slot < pc.capacity) {
-        args.commands[item.category * pc.capacity + slot] = MakeCommand(item, index);
+    const GpuBucket bucket = buckets.buckets[item.gbuffer_bucket];
+    const uint slot = atomicAdd(counts.counts[bucket.count_index], 1u);
+    if (slot < bucket.capacity) {
+        args.commands[bucket.arg_offset + slot] = MakeCommand(item, index);
     }
 }

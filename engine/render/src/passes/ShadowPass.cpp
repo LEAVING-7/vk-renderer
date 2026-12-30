@@ -6,7 +6,7 @@
 #include "core/Log.hpp"
 #include "gpu/GpuCommon.hpp"
 #include "render/ShaderLayout.hpp"
-#include "shadow_frag_spv.h"
+#include "shadow_depth_frag_spv.h"
 #include "shadow_vert_spv.h"
 #include "vkw/Commands.hpp"
 #include "vkw/Pipeline.hpp"
@@ -101,11 +101,13 @@ auto ShadowPass::Init(const vkw::Device &device, const PassLayouts &layouts,
                                       .stride = static_cast<std::uint32_t>(sizeof(Vertex)),
                                       .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
   };
-  const std::array<VkVertexInputAttributeDescription, 1> attributes = {
+  const std::array<VkVertexInputAttributeDescription, 2> attributes = {
       VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+      VkVertexInputAttributeDescription{2, 0, VK_FORMAT_R32G32_SFLOAT,
+                                        static_cast<std::uint32_t>(offsetof(Vertex, uv))},
   };
   return vkw::GraphicsPipelineBuilder(layouts.Layout().Handle(), std::span(shadow_vert_spv),
-                                      std::span(shadow_frag_spv))
+                                      std::span(shadow_depth_frag_spv))
              .DepthFormat(kDepthFormat)
              .VertexInput(bindings, attributes)
              .DepthTest(true)
@@ -116,6 +118,7 @@ auto ShadowPass::Init(const vkw::Device &device, const PassLayouts &layouts,
 }
 
 void ShadowPass::Shutdown() {
+  variant_pipelines_.clear();
   pipeline_.Reset();
   sampler_.Reset();
   for (vkw::ImageView &view : layer_views_) {
@@ -125,9 +128,50 @@ void ShadowPass::Shutdown() {
   image_.Reset();
 }
 
+auto ShadowPass::EnsureShadowPipeline(const vkw::Device &device, const RenderWorld &render_world,
+                                      MaterialTypeId type) -> VkPipeline {
+  if (const auto it = variant_pipelines_.find(type); it != variant_pipelines_.end()) {
+    return it->second.Handle();
+  }
+  const MaterialTypeInfo *info = render_world.MaterialTypes().Get(type);
+  if (info == nullptr) {
+    return VK_NULL_HANDLE;
+  }
+  const ShaderVariant &variant = info->variants[static_cast<std::size_t>(PassKind::kShadow)];
+  if (!variant.Valid()) {
+    return VK_NULL_HANDLE;
+  }
+  const std::array<VkVertexInputBindingDescription, 1> bindings = {
+      VkVertexInputBindingDescription{.binding = 0,
+                                      .stride = static_cast<std::uint32_t>(sizeof(Vertex)),
+                                      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+  };
+  const std::array<VkVertexInputAttributeDescription, 2> attributes = {
+      VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+      VkVertexInputAttributeDescription{2, 0, VK_FORMAT_R32G32_SFLOAT,
+                                        static_cast<std::uint32_t>(offsetof(Vertex, uv))},
+  };
+  vkw::GraphicsPipeline pipeline;
+  if (vkw::GraphicsPipelineBuilder(pipeline_.Layout(), variant.vert, variant.frag)
+          .DepthFormat(kDepthFormat)
+          .VertexInput(bindings, attributes)
+          .DepthTest(true)
+          .DepthWrite(true)
+          .CullMode(VK_CULL_MODE_NONE)
+          .Build(device, pipeline)
+      != VK_SUCCESS) {
+    vkr::log::Error("failed to create shadow pipeline for material type '{}'", info->id_string);
+    return VK_NULL_HANDLE;
+  }
+  VkPipeline handle = pipeline.Handle();
+  variant_pipelines_.emplace(type, std::move(pipeline));
+  return handle;
+}
+
 void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                         const FrameResources &resources, const BindlessResources &bindless,
-                        const RenderWorld &render_world, std::uint32_t slot,
+                        const DrawList &draw_list, const RenderWorld &render_world,
+                        std::uint32_t slot,
                         const std::array<glm::mat4, kCascadeCount> &light_view_proj) {
   if (!render_world.Ready() || !pipeline_) {
     return;
@@ -137,7 +181,6 @@ void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
                             resources.FrameSet(slot));
   vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Layout(), 2,
                             bindless.Set());
-  vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.Handle());
   vkw::CmdBindVertexBuffer(device, cmd, 0, render_world.VertexBuffer().Handle(), 0);
   vkw::CmdBindIndexBuffer(device, cmd, render_world.IndexBuffer().Handle(), 0,
                           render_world.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
@@ -149,13 +192,31 @@ void ShadowPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
     vkw::CmdSetViewportScissor(device, cmd, extent);
     vkw::CmdPushConstants(device, cmd, pipeline_.Layout(), VK_SHADER_STAGE_VERTEX_BIT,
                           light_view_proj[cascade]);
-    const std::uint32_t arg_index = FrameResources::kShadowArgBase + cascade;
-    vkw::CmdDrawIndexedIndirectCount(
-        device, cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
-        resources.ArgOffset(arg_index),
-        resources.CountBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
-        resources.CountOffset(arg_index), resources.Capacity(),
-        sizeof(VkDrawIndexedIndirectCommand));
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    for (const Bucket &bucket : draw_list.Buckets()) {
+      if (bucket.pass != BucketPass::kShadow || bucket.capacity == 0) {
+        continue;
+      }
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      if (bucket.key.material_type == kInvalidMaterialTypeId) {
+        pipeline = pipeline_.Handle();
+      } else {
+        pipeline = EnsureShadowPipeline(device, render_world, bucket.key.material_type);
+      }
+      if (pipeline == VK_NULL_HANDLE) {
+        continue;
+      }
+      if (pipeline != bound_pipeline) {
+        vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        bound_pipeline = pipeline;
+      }
+      vkw::CmdDrawIndexedIndirectCount(
+          device, cmd, resources.ArgBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
+          resources.ArgByteOffset(draw_list.ShadowArgIndex(cascade, bucket)),
+          resources.CountBuffer(slot, FrameResources::IndirectSet::kCull).Handle(),
+          resources.CountByteOffset(draw_list.ShadowCountIndex(cascade, bucket)), bucket.capacity,
+          sizeof(VkDrawIndexedIndirectCommand));
+    }
     vkw::CmdEndRendering(device, cmd);
   }
 }

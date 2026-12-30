@@ -17,6 +17,7 @@ namespace vkr {
 
 auto TransparentPass::Init(const vkw::Device &device, const PassLayouts &layouts) -> bool {
   Shutdown();
+  layout_ = layouts.Layout().Handle();
   const std::array<VkVertexInputBindingDescription, 1> bindings = {
       VkVertexInputBindingDescription{.binding = 0,
                                       .stride = static_cast<std::uint32_t>(sizeof(Vertex)),
@@ -32,22 +33,7 @@ auto TransparentPass::Init(const vkw::Device &device, const PassLayouts &layouts
                                         static_cast<std::uint32_t>(offsetof(Vertex, tangent))},
   };
   const std::array<VkFormat, 1> hdr_formats = {kHdrFormat};
-  if (vkw::GraphicsPipelineBuilder(layouts.Layout().Handle(), std::span(gbuffer_vert_spv),
-                                   std::span(forward_frag_spv))
-          .ColorFormats(hdr_formats)
-          .DepthFormat(kDepthFormat)
-          .VertexInput(bindings, attributes)
-          .DepthTest(true)
-          .DepthWrite(false)
-          .CullMode(VK_CULL_MODE_NONE)
-          .FrontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
-          .AlphaBlend(true)
-          .Build(device, transparent_pipeline_)
-      != VK_SUCCESS) {
-    vkr::log::Error("failed to create transparent pipeline");
-    return false;
-  }
-  if (vkw::GraphicsPipelineBuilder(layouts.Layout().Handle(), std::span(highlight_vert_spv),
+  if (vkw::GraphicsPipelineBuilder(layout_, std::span(highlight_vert_spv),
                                    std::span(highlight_frag_spv))
           .ColorFormats(hdr_formats)
           .DepthFormat(kDepthFormat)
@@ -66,8 +52,62 @@ auto TransparentPass::Init(const vkw::Device &device, const PassLayouts &layouts
 }
 
 void TransparentPass::Shutdown() {
+  pipelines_.clear();
   highlight_pipeline_.Reset();
-  transparent_pipeline_.Reset();
+  layout_ = VK_NULL_HANDLE;
+}
+
+auto TransparentPass::EnsurePipeline(const vkw::Device &device, const RenderWorld &render_world,
+                                     const Bucket &bucket) -> VkPipeline {
+  const std::uint64_t key = (static_cast<std::uint64_t>(bucket.key.material_type) << 8U)
+                            | static_cast<std::uint64_t>(bucket.key.blend);
+  if (const auto it = pipelines_.find(key); it != pipelines_.end()) {
+    return it->second.Handle();
+  }
+  const MaterialTypeInfo *info = render_world.MaterialTypes().Get(bucket.key.material_type);
+  if (info == nullptr) {
+    return VK_NULL_HANDLE;
+  }
+  const ShaderVariant &variant = info->variants[static_cast<std::size_t>(PassKind::kForward)];
+  if (!variant.Valid()) {
+    return VK_NULL_HANDLE;
+  }
+  const std::array<VkVertexInputBindingDescription, 1> bindings = {
+      VkVertexInputBindingDescription{.binding = 0,
+                                      .stride = static_cast<std::uint32_t>(sizeof(Vertex)),
+                                      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+  };
+  const std::array<VkVertexInputAttributeDescription, 4> attributes = {
+      VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+      VkVertexInputAttributeDescription{1, 0, VK_FORMAT_R32G32B32_SFLOAT,
+                                        static_cast<std::uint32_t>(offsetof(Vertex, normal))},
+      VkVertexInputAttributeDescription{2, 0, VK_FORMAT_R32G32_SFLOAT,
+                                        static_cast<std::uint32_t>(offsetof(Vertex, uv))},
+      VkVertexInputAttributeDescription{3, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                        static_cast<std::uint32_t>(offsetof(Vertex, tangent))},
+  };
+  const std::array<VkFormat, 1> hdr_formats = {kHdrFormat};
+  const bool blend = bucket.key.blend == BlendMode::kBlend;
+  vkw::GraphicsPipeline pipeline;
+  if (vkw::GraphicsPipelineBuilder(layout_, variant.vert, variant.frag)
+          .ColorFormats(hdr_formats)
+          .DepthFormat(kDepthFormat)
+          .VertexInput(bindings, attributes)
+          .DepthTest(true)
+          .DepthWrite(!blend && info->depth_write)
+          .CullMode(VK_CULL_MODE_NONE)
+          .FrontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
+          .AlphaBlend(blend)
+          .DynamicState(VK_DYNAMIC_STATE_CULL_MODE)
+          .DynamicState(VK_DYNAMIC_STATE_FRONT_FACE)
+          .Build(device, pipeline)
+      != VK_SUCCESS) {
+    vkr::log::Error("failed to create forward pipeline for material type '{}'", info->id_string);
+    return VK_NULL_HANDLE;
+  }
+  VkPipeline handle = pipeline.Handle();
+  pipelines_.emplace(key, std::move(pipeline));
+  return handle;
 }
 
 void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
@@ -84,31 +124,55 @@ void TransparentPass::Record(VkCommandBuffer cmd, const vkw::Device &device,
   };
   const VkRenderingAttachmentInfo depth_attachment =
       vkw::MakeDepthAttachment(targets.DepthView(), 1.0F, VK_ATTACHMENT_LOAD_OP_LOAD,
-                               VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL);
+                               VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL);
   vkw::CmdBeginRendering(device, cmd, targets.Extent(), attachments, &depth_attachment);
   vkw::CmdSetViewportScissor(device, cmd, targets.Extent());
   if (render_world.Ready()) {
     vkw::CmdBindVertexBuffer(device, cmd, 0, render_world.VertexBuffer().Handle(), 0);
     vkw::CmdBindIndexBuffer(device, cmd, render_world.IndexBuffer().Handle(), 0,
                             render_world.IndexBuffer().Size(), VK_INDEX_TYPE_UINT32);
-    const std::uint32_t transparent_items = draw_list.CategoryCount(DrawCategory::kTransparent);
-    if (transparent_items > 0) {
+
+    bool any_forward = false;
+    for (const Bucket &bucket : draw_list.Buckets()) {
+      if (bucket.pass == BucketPass::kForward && bucket.capacity > 0) {
+        any_forward = true;
+        break;
+      }
+    }
+    if (any_forward) {
       vkw::DescriptorWriter writer;
       writer.CombinedImageSampler(5, shadow_view, shadow_sampler).SampledImage(7, ao_view);
-      vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                           transparent_pipeline_.Handle());
-      vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                transparent_pipeline_.Layout(), 0, resources.FrameSet(slot));
-      vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                transparent_pipeline_.Layout(), 2, bindless.Set());
-      writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, transparent_pipeline_.Layout(), 1);
-      const std::uint32_t transparent_index =
-          static_cast<std::uint32_t>(DrawCategory::kTransparent);
-      vkw::CmdDrawIndexedIndirectCount(device, cmd, resources.ArgBuffer(slot, camera_set).Handle(),
-                                       resources.ArgOffset(transparent_index),
-                                       resources.CountBuffer(slot, camera_set).Handle(),
-                                       resources.CountOffset(transparent_index),
-                                       resources.Capacity(), sizeof(VkDrawIndexedIndirectCommand));
+      vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0,
+                                resources.FrameSet(slot));
+      vkw::CmdBindDescriptorSet(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 2,
+                                bindless.Set());
+      writer.Push(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1);
+      VkPipeline bound_pipeline = VK_NULL_HANDLE;
+      for (const Bucket &bucket : draw_list.Buckets()) {
+        if (bucket.pass != BucketPass::kForward || bucket.capacity == 0) {
+          continue;
+        }
+        const VkPipeline pipeline = EnsurePipeline(device, render_world, bucket);
+        if (pipeline == VK_NULL_HANDLE) {
+          continue;
+        }
+        if (pipeline != bound_pipeline) {
+          vkw::CmdBindPipeline(device, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+          bound_pipeline = pipeline;
+        }
+        const VkCullModeFlags cull =
+            bucket.key.cull == BucketCull::kNone ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+        const VkFrontFace face =
+            bucket.key.mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        vkw::CmdSetCullMode(device, cmd, cull);
+        vkw::CmdSetFrontFace(device, cmd, face);
+        vkw::CmdDrawIndexedIndirectCount(
+            device, cmd, resources.ArgBuffer(slot, camera_set).Handle(),
+            resources.ArgByteOffset(draw_list.CameraArgIndex(bucket)),
+            resources.CountBuffer(slot, camera_set).Handle(),
+            resources.CountByteOffset(draw_list.CameraCountIndex(bucket)), bucket.capacity,
+            sizeof(VkDrawIndexedIndirectCommand));
+      }
     }
 
     // Selection outline: orange wireframe over every draw item belonging to

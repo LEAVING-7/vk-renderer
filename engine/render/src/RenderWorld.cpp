@@ -332,6 +332,13 @@ auto RenderWorld::UploadTexture(const TextureData &data) -> GpuTexture {
 auto RenderWorld::Init(GpuContext &context) -> bool {
   Shutdown();
   context_ = &context;
+  material_types_.Clear();
+  pbr_type_ = RegisterBuiltinMaterialTypes(material_types_);
+  if (pbr_type_ == kInvalidMaterialTypeId) {
+    vkr::log::Error("failed to register built-in PBR material type");
+    Shutdown();
+    return false;
+  }
   const VkPhysicalDeviceFeatures features = context.Device().Features();
   const float limit = std::min(16.0F, context.Device().Properties().limits.maxSamplerAnisotropy);
   sampler_anisotropy_supported_ = features.samplerAnisotropy == VK_TRUE && limit > 1.0F;
@@ -436,6 +443,17 @@ auto RenderWorld::MaterialTableIndex(MaterialHandle handle) const -> std::uint32
   return info != nullptr ? info->table_index : 0U;
 }
 
+auto RenderWorld::ResolveTexture(TextureHandle handle) const -> TextureBinding {
+  const GpuTexture *slot = textures_.Get(handle);
+  const bool valid = slot != nullptr && slot->valid;
+  const GpuTexture *chosen = valid ? slot : &dummy_srgb_;
+  return TextureBinding{
+      .image_index = chosen->BindlessImageIndex(),
+      .sampler_index = chosen->BindlessSamplerIndex(),
+      .valid = valid,
+  };
+}
+
 auto RenderWorld::CreateMaterial(const MaterialDesc &desc) -> MaterialHandle {
   if (context_ == nullptr) {
     return {};
@@ -487,22 +505,59 @@ auto RenderWorld::CreateMaterial(const MaterialDesc &desc) -> MaterialHandle {
   entry.sampler_indices2[0] = occlusion[1];
   entry.tex_flags2[0] = has_texture(desc.occlusion_texture) ? 1U : 0U;
 
+  const std::byte *bytes = reinterpret_cast<const std::byte *>(&entry);
+  MaterialHandle handle =
+      CreateMaterial(pbr_type_, std::span<const std::byte>(bytes, sizeof(entry)));
+  if (!handle) {
+    return {};
+  }
+  GpuMaterialInfo *info = materials_.Get(handle);
+  if (info != nullptr) {
+    info->blend =
+        desc.alpha_mode == AlphaMode::kOpaque
+            ? BlendMode::kOpaque
+            : (desc.alpha_mode == AlphaMode::kMask ? BlendMode::kMasked : BlendMode::kBlend);
+    info->double_sided = desc.double_sided;
+  }
+  return handle;
+}
+
+auto RenderWorld::CreateMaterial(MaterialTypeId type, std::span<const std::byte> params)
+    -> MaterialHandle {
+  if (context_ == nullptr) {
+    return {};
+  }
+  const MaterialTypeInfo *type_info = material_types_.Get(type);
+  if (type_info == nullptr) {
+    vkr::log::Error("CreateMaterial: unknown material type id {}", type);
+    return {};
+  }
+  if (params.size() > type_info->param_size || type_info->param_size > kMaterialSlotBytes) {
+    vkr::log::Error("CreateMaterial: parameter block size {} exceeds type '{}' param_size {}",
+                    params.size(), type_info->id_string, type_info->param_size);
+    return {};
+  }
   const std::uint32_t base = context_->Materials().Allocate(1);
   if (base == UINT32_MAX) {
     vkr::log::Error("global material table is full");
     return {};
   }
-  if (!context_->Materials().Write(base, std::span(&entry, 1))) {
+  if (!context_->Materials().Write(base, params)) {
     context_->Materials().Release(base, 1);
     vkr::log::Error("failed to write global material table");
     return {};
   }
   GpuMaterialInfo info{
-      .alpha_mode = desc.alpha_mode,
-      .double_sided = desc.double_sided,
+      .type = type,
+      .blend = type_info->blend,
+      .double_sided = type_info->double_sided,
       .table_index = base,
   };
-  return materials_.Create(info);
+  MaterialHandle handle = materials_.Create(info);
+  if (!handle) {
+    context_->Materials().Release(base, 1);
+  }
+  return handle;
 }
 
 void RenderWorld::DestroyMaterial(MaterialHandle handle, std::uint64_t retire_timeline_value) {
@@ -881,6 +936,7 @@ auto RenderWorld::AddInstance(const InstanceDesc &desc) -> InstanceHandle {
   slot.mesh = desc.mesh;
   slot.material_override = desc.material_override;
   slot.transform = desc.transform;
+  slot.custom = desc.custom;
   slot.visible = desc.visible;
   slot.object_slots.reserve(mesh->primitives.size());
   for (std::size_t i = 0; i < mesh->primitives.size(); ++i) {
@@ -904,6 +960,12 @@ void RenderWorld::SetVisible(InstanceHandle handle, bool visible) {
 void RenderWorld::SetMaterialOverride(InstanceHandle handle, MaterialHandle material) {
   if (InstanceSlot *slot = instances_.Get(handle)) {
     slot->material_override = material;
+  }
+}
+
+void RenderWorld::SetCustom(InstanceHandle handle, const glm::vec4 &custom) {
+  if (InstanceSlot *slot = instances_.Get(handle)) {
+    slot->custom = custom;
   }
 }
 
@@ -1209,6 +1271,8 @@ void RenderWorld::Shutdown() {
   }
   sampler_anisotropy_supported_ = false;
   max_anisotropy_ = 1.0F;
+  material_types_.Clear();
+  pbr_type_ = kInvalidMaterialTypeId;
   textures_.Clear();
   materials_.Clear();
   meshes_.Clear();

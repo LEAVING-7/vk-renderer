@@ -5,6 +5,7 @@
 
 #include "render/DrawList.hpp"
 #include "render/LightClusters.hpp"
+#include "render/Material.hpp"
 #include "render/RenderTypes.hpp"
 #include "render/RenderWorld.hpp"
 #include "render/ShadowCascades.hpp"
@@ -187,8 +188,17 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   DrawList draw_list;
   draw_list.Build(world, view, settings, true);
   REQUIRE(draw_list.ItemCount() == 4U);
-  CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 2U);
-  CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 2U);
+  // Dynamic buckets: one back-face bucket for the visible instance and one
+  // mirrored bucket for the mirrored instance (each with two primitives).
+  REQUIRE(draw_list.Buckets().size() == 3U);
+  CHECK(draw_list.Header().camera_bucket_count == 2U);
+  CHECK(draw_list.Header().shadow_arg_base == 4U);
+  CHECK(draw_list.Buckets()[0].pass == BucketPass::kGBuffer);
+  CHECK(draw_list.Buckets()[0].capacity == 2U);
+  CHECK(draw_list.Buckets()[1].key.mirrored);
+  CHECK(draw_list.Buckets()[1].capacity == 2U);
+  CHECK(draw_list.Buckets()[1].arg_offset == 2U);
+  CHECK(draw_list.TotalCommandCapacity() == 10U);  // 4 camera + 3 cascades * 2 shadow
   CHECK(draw_list.Items()[0].first_index == 0U);
   CHECK(draw_list.Items()[0].vertex_offset == 0);
   CHECK(draw_list.Items()[0].index_count == 3U);
@@ -199,14 +209,23 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   CHECK(draw_list.Items()[0].active);
   CHECK(draw_list.Items()[0].instance_handle == visible);
   CHECK(draw_list.Items()[2].instance_handle == mirrored);
-  CHECK(draw_list.Items()[2].category == DrawCategory::kMirrored);
+  CHECK(draw_list.Items()[2].bucket_ids[kBucketIndexGBuffer]
+        == draw_list.Items()[3].bucket_ids[kBucketIndexGBuffer]);
+  CHECK(draw_list.Items()[0].bucket_ids[kBucketIndexGBuffer]
+        != draw_list.Items()[2].bucket_ids[kBucketIndexGBuffer]);
+  // unlit materials share the default shadow bucket (single entry after the
+  // two camera buckets).
+  CHECK(draw_list.Buckets()[2].pass == BucketPass::kShadow);
+  CHECK(draw_list.Buckets()[2].capacity == 2U);
+  CHECK(draw_list.Header().shadow_arg_base == 4U);
 
-  // Wireframe overrides opaque/mirrored batches when available.
-  settings.wireframe = true;
+  // Wireframe replaces the pipeline during recording; buckets are unchanged.
+  const std::size_t bucket_count = draw_list.Buckets().size();
+  const std::uint32_t commands = draw_list.TotalCommandCapacity();
+  settings.debug.wireframe = true;
   draw_list.Build(world, view, settings, true);
-  CHECK(draw_list.CategoryCount(DrawCategory::kOpaque) == 0U);
-  CHECK(draw_list.CategoryCount(DrawCategory::kMirrored) == 0U);
-  CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 4U);
+  CHECK(draw_list.Buckets().size() == bucket_count);
+  CHECK(draw_list.TotalCommandCapacity() == commands);
 
   // Hidden instances stay in the list (object IDs remain stable) but are inactive.
   world.SetVisible(visible, false);
@@ -215,7 +234,77 @@ TEST_CASE("DrawListBuildsClassifiesAndUpdatesItems") {
   CHECK(!draw_list.Items()[0].active);
   CHECK(!draw_list.Items()[1].active);
   CHECK(draw_list.Items()[2].active);
-  CHECK(draw_list.CategoryCount(DrawCategory::kWireframe) == 2U);
+  CHECK(draw_list.Items()[0].bucket_ids[kBucketIndexGBuffer] == kNoBucket);
+  CHECK(draw_list.Items()[2].bucket_ids[kBucketIndexGBuffer] != kNoBucket);
+  CHECK(draw_list.Buckets().size() == 2U);
+}
+
+TEST_CASE("MaterialRegistryValidatesDescriptors") {
+  const std::array<std::uint32_t, 1> dummy{0};
+  const ShaderVariant variant{
+      .vert = std::span<const std::uint32_t>(dummy),
+      .frag = std::span<const std::uint32_t>(dummy),
+  };
+  MaterialRegistry registry;
+  const MaterialTypeId pbr = RegisterBuiltinMaterialTypes(registry);
+  REQUIRE(pbr != kInvalidMaterialTypeId);
+  CHECK(registry.Find(kPbrMaterialTypeId) == pbr);
+  REQUIRE(registry.Get(pbr) != nullptr);
+  CHECK(registry.Get(pbr)->param_size == 176U);
+  CHECK(registry.Get(pbr)->path == ShadingPath::kDeferred);
+
+  // Duplicate ids are rejected.
+  MaterialTypeDesc duplicate;
+  duplicate.id = "pbr";
+  duplicate.variants[static_cast<std::size_t>(PassKind::kGBuffer)] = variant;
+  CHECK(registry.Register(duplicate) == kInvalidMaterialTypeId);
+
+  // Parameter blocks larger than the fixed 256-byte slot are rejected.
+  MaterialTypeDesc oversized;
+  oversized.id = "oversized";
+  oversized.param_size = 257;
+  oversized.variants[static_cast<std::size_t>(PassKind::kGBuffer)] = variant;
+  CHECK(registry.Register(oversized) == kInvalidMaterialTypeId);
+
+  // Blend materials must use the forward path.
+  MaterialTypeDesc bad_blend;
+  bad_blend.id = "blend_deferred";
+  bad_blend.blend = BlendMode::kBlend;
+  bad_blend.variants[static_cast<std::size_t>(PassKind::kGBuffer)] = variant;
+  CHECK(registry.Register(bad_blend) == kInvalidMaterialTypeId);
+
+  // Masked materials require a shadow variant.
+  MaterialTypeDesc masked;
+  masked.id = "masked_no_shadow";
+  masked.blend = BlendMode::kMasked;
+  masked.variants[static_cast<std::size_t>(PassKind::kGBuffer)] = variant;
+  CHECK(registry.Register(masked) == kInvalidMaterialTypeId);
+
+  // A valid forward blend material registers with metadata.
+  static const std::array<MaterialParamDesc, 1> params = {
+      MaterialParamDesc{.name = "amount",
+                        .offset = 0,
+                        .type = MaterialParamType::kFloat,
+                        .min_value = 0.0F,
+                        .max_value = 1.0F,
+                        .step = 0.01F},
+  };
+  MaterialTypeDesc forward;
+  forward.id = "water";
+  forward.path = ShadingPath::kForward;
+  forward.blend = BlendMode::kBlend;
+  forward.param_size = 16;
+  forward.variants[static_cast<std::size_t>(PassKind::kForward)] = variant;
+  forward.params = std::span<const MaterialParamDesc>(params);
+  const MaterialTypeId water = registry.Register(forward);
+  REQUIRE(water != kInvalidMaterialTypeId);
+  REQUIRE(registry.Get(water) != nullptr);
+  CHECK(registry.Get(water)->id_string == "water");
+  CHECK(registry.Get(water)->path == ShadingPath::kForward);
+  CHECK(registry.Get(water)->blend == BlendMode::kBlend);
+  CHECK(registry.Get(water)->params.size() == 1U);
+  CHECK(registry.Find("water") == water);
+  CHECK(registry.Count() == 2U);
 }
 
 TEST_CASE("MeshArenaAllocatesDistinctOffsetsWithoutRebasing") {

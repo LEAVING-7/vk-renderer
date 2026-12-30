@@ -15,10 +15,11 @@ void main() {
     CullItemBuffer items = CullItemBuffer(pc.items_address);
     IndirectArgsBuffer args = IndirectArgsBuffer(pc.args_address);
     CountBuffer counts = CountBuffer(pc.counts_address);
+    const BucketTableHeader header = LoadBucketHeader();
+    BucketArrayBuffer buckets = BucketArrayBuffer(pc.buckets_address + 32ul);
 
-    // Transparent commands stay in fixed sorted slots; their count is fixed.
     if (index == 0u) {
-        counts.counts[kTransparentCategory] = pc.transparent_count;
+        InitFixedBucketCounts(counts, header, buckets);
     }
     if (index >= pc.item_count) {
         return;
@@ -29,8 +30,8 @@ void main() {
         return;
     }
     const bool no_bounds = (item.flags & kCullFlagNoBounds) != 0u;
-    vec3 center = item.center_radius.xyz;
-    float radius = item.center_radius.w;
+    const vec3 center = item.center_radius.xyz;
+    const float radius = item.center_radius.w;
 
     bool camera_visible = true;
     if (!no_bounds) {
@@ -40,26 +41,37 @@ void main() {
     }
 
     IndirectCommand command = MakeCommand(item, index);
-    if (item.category == kTransparentCategory) {
-        if (item.local_index < pc.capacity) {
-            command.instance_count = camera_visible ? 1u : 0u;
-            args.commands[kTransparentCategory * pc.capacity + item.local_index] = command;
-        }
+
+    // Deferred GBuffer bucket: GPU-compacted command list.
+    if (item.gbuffer_bucket != kNoBucket) {
         if (camera_visible) {
-            atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
-            atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
+            const GpuBucket bucket = buckets.buckets[item.gbuffer_bucket];
+            const uint slot = atomicAdd(counts.counts[bucket.count_index], 1u);
+            if (slot < bucket.capacity) {
+                args.commands[bucket.arg_offset + slot] = command;
+            }
+            atomicAdd(counts.counts[header.stats_base], 1u);
+            atomicAdd(counts.counts[header.stats_base + 1u], item.index_count / 3u);
         }
-    } else if (camera_visible) {
-        const uint slot = atomicAdd(counts.counts[item.category], 1u);
-        if (slot < pc.capacity) {
-            args.commands[item.category * pc.capacity + slot] = command;
-        }
-        atomicAdd(counts.counts[kVisibleDrawCountIndex], 1u);
-        atomicAdd(counts.counts[kVisibleTriangleIndex], item.index_count / 3u);
     }
 
-    if (pc.shadow_enabled != 0u && item.category != kTransparentCategory &&
+    // Forward/transparent bucket: fixed CPU-sorted slot, instance_count 0/1.
+    if (item.forward_bucket != kNoBucket) {
+        const GpuBucket bucket = buckets.buckets[item.forward_bucket];
+        if (item.local_index < bucket.capacity) {
+            command.instance_count = camera_visible ? 1u : 0u;
+            args.commands[bucket.arg_offset + item.local_index] = command;
+        }
+        if (camera_visible) {
+            atomicAdd(counts.counts[header.stats_base], 1u);
+            atomicAdd(counts.counts[header.stats_base + 1u], item.index_count / 3u);
+        }
+    }
+
+    // Shadow buckets: one compacted region per cascade, identical layout.
+    if (pc.shadow_enabled != 0u && item.shadow_bucket != kNoBucket &&
         (item.flags & kCullFlagNoShadowCast) == 0u) {
+        const GpuBucket bucket = buckets.buckets[item.shadow_bucket];
         for (uint cascade = 0u; cascade < kShadowCascadeCount; ++cascade) {
             bool shadow_visible = no_bounds;
             if (!no_bounds) {
@@ -68,12 +80,14 @@ void main() {
                 shadow_visible = SphereIntersectsFrustum(center, radius, shadow_planes);
             }
             if (shadow_visible) {
-                const uint count_index = kShadowCategoryBase + cascade;
-                const uint slot = atomicAdd(counts.counts[count_index], 1u);
-                if (slot < pc.capacity) {
-                    args.commands[count_index * pc.capacity + slot] = command;
+                const uint count_base =
+                    header.shadow_count_base + cascade * header.shadow_count_stride;
+                const uint arg_base = header.shadow_arg_base + cascade * header.shadow_arg_stride;
+                const uint slot = atomicAdd(counts.counts[count_base + bucket.count_index], 1u);
+                if (slot < bucket.capacity) {
+                    args.commands[arg_base + bucket.arg_offset + slot] = command;
                 }
-                atomicAdd(counts.counts[kShadowDrawCountIndex], 1u);
+                atomicAdd(counts.counts[header.stats_base + 2u], 1u);
             }
         }
     }

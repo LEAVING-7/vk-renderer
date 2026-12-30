@@ -1,12 +1,17 @@
 // Material loading and bindless sampling helpers.
 
+#include "shaders/include/vkr/surface.glsl"
+
 vec4 SampleBindless(uint tex, uint samp, vec2 uv) {
     return texture(sampler2D(nonuniformEXT(sampledImages[tex]), nonuniformEXT(samplers[samp])),
                    uv);
 }
 
+// Material table slots are a fixed 256 bytes; the PBR parameter block starts
+// at the slot base. Custom material types cast the same slot to their own
+// layout (e.g. `MyParams(frame.material_table + uint64_t(index) * 256ul)`).
 MaterialData LoadMaterial(uint index) {
-    return MaterialBuffer(frame.material_table).materials[index];
+    return MaterialBuffer(frame.material_table + uint64_t(index) * 256ul).materials[0];
 }
 
 // TBN normal mapping: uses the vertex tangent when present, otherwise a
@@ -28,20 +33,6 @@ vec3 ApplyNormalMap(vec3 normal, vec3 tangent, float tangent_w, vec2 uv, vec3 te
     const vec3 tt = normalize(-q0 * st1.s + q1 * st0.s);
     return normalize(s * map_normal.x + tt * map_normal.y + normal * map_normal.z);
 }
-
-struct MaterialSurface {
-    vec3 base_color;
-    float alpha;
-    float metallic;
-    float roughness;
-    vec3 normal;
-    vec3 emissive;
-    float occlusion;
-    float f0_scalar;
-    float clearcoat;
-    float clearcoat_roughness;
-    bool unlit;
-};
 
 // Evaluates the material channels at a fragment. Returns false when the
 // fragment should be discarded by alpha test.
