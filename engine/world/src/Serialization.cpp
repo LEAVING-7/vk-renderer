@@ -190,7 +190,12 @@ auto BuildSceneDto(const World &world, const AssetRegistry &assets) -> scene::Sc
     record.transform = ToTransformDto(EntityLocalTransformOrIdentity(registry, entity));
     doc.prefabs.push_back(std::move(record));
   }
+  // Lights owned by a prefab node are recreated from the prefab's glTF on load;
+  // serializing them again would duplicate them.
   for (const entt::entity entity : registry.view<DirectionalLight>()) {
+    if (registry.all_of<PrefabNode>(entity)) {
+      continue;
+    }
     const DirectionalLight &light = registry.get<DirectionalLight>(entity);
     scene::DirectionalLightData record;
     record.name = EntityNameOr(registry, entity, "Sun");
@@ -201,6 +206,9 @@ auto BuildSceneDto(const World &world, const AssetRegistry &assets) -> scene::Sc
     doc.directional_lights.push_back(std::move(record));
   }
   for (const entt::entity entity : registry.view<PointLight>()) {
+    if (registry.all_of<PrefabNode>(entity)) {
+      continue;
+    }
     const PointLight &light = registry.get<PointLight>(entity);
     scene::PointLightData record;
     record.name = EntityNameOr(registry, entity, "PointLight");
@@ -212,6 +220,9 @@ auto BuildSceneDto(const World &world, const AssetRegistry &assets) -> scene::Sc
     doc.point_lights.push_back(std::move(record));
   }
   for (const entt::entity entity : registry.view<SpotLight>()) {
+    if (registry.all_of<PrefabNode>(entity)) {
+      continue;
+    }
     const SpotLight &light = registry.get<SpotLight>(entity);
     scene::SpotLightData record;
     record.name = EntityNameOr(registry, entity, "SpotLight");

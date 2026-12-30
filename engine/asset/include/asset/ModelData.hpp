@@ -53,6 +53,21 @@ struct Mesh {
   bool has_bounds = false;
 };
 
+// KHR_lights_punctual light template. Local lights without an explicit glTF
+// range use the finite default below so clustered lighting has a bound.
+inline constexpr float kDefaultLocalLightRangeMeters = 20.0F;
+
+enum class LightTemplateType : std::uint8_t { kDirectional, kPoint, kSpot };
+
+struct LightTemplate {
+  LightTemplateType type = LightTemplateType::kPoint;
+  float color[3] = {1.0F, 1.0F, 1.0F};
+  float intensity = 1.0F;
+  float range = kDefaultLocalLightRangeMeters;
+  float inner_angle_deg = 0.0F;
+  float outer_angle_deg = 45.0F;
+};
+
 // Immutable node template from the asset; Scene instantiates editable copies.
 struct NodeTemplate {
   std::string name;
@@ -62,6 +77,7 @@ struct NodeTemplate {
   std::int32_t parent = -1;
   std::vector<std::int32_t> children;
   std::int32_t mesh = -1;
+  std::int32_t light = -1;  // index into ModelData::lights
   bool is_camera = false;
 };
 
@@ -147,6 +163,7 @@ struct ModelData {
   std::vector<Texture> textures;
   std::vector<Image> images;
   std::vector<Animation> animations;
+  std::vector<LightTemplate> lights;
   Camera camera;
   std::int32_t camera_node = -1;
   std::string source_path;

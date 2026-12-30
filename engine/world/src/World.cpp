@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -90,6 +91,38 @@ auto World::InstantiatePrefab(const AssetRegistry &assets, AssetId model,
       }
       registry_.emplace<CameraComponent>(entity, camera);
     }
+    if (src.light >= 0 && static_cast<std::size_t>(src.light) < data->lights.size()) {
+      const LightTemplate &source = data->lights[static_cast<std::size_t>(src.light)];
+      switch (source.type) {
+        case LightTemplateType::kDirectional: {
+          // Azimuth/elevation are filled from the world transform after
+          // propagation; keep a placeholder so the component exists now.
+          // DirectionalLight has no color field, so glTF color is ignored.
+          DirectionalLight light;
+          light.intensity = source.intensity;
+          registry_.emplace<DirectionalLight>(entity, light);
+          break;
+        }
+        case LightTemplateType::kPoint: {
+          PointLight light;
+          std::copy_n(source.color, 3, light.color);
+          light.intensity = source.intensity;
+          light.range = source.range;
+          registry_.emplace<PointLight>(entity, light);
+          break;
+        }
+        case LightTemplateType::kSpot: {
+          SpotLight light;
+          std::copy_n(source.color, 3, light.color);
+          light.intensity = source.intensity;
+          light.range = source.range;
+          light.inner_angle_deg = source.inner_angle_deg;
+          light.outer_angle_deg = source.outer_angle_deg;
+          registry_.emplace<SpotLight>(entity, light);
+          break;
+        }
+      }
+    }
     node_entities[i] = entity;
   }
   PrefabRoot prefab_root;
@@ -108,6 +141,37 @@ auto World::InstantiatePrefab(const AssetRegistry &assets, AssetId model,
     registry_.get_or_emplace<Children>(parent).value.push_back(entity);
   }
   TransformSystem{}.Propagate(*this);
+
+  // Directional lights store editor-friendly azimuth/elevation rather than a
+  // transform, so derive them from each node's world orientation. glTF/KHR
+  // lights emit along local -Z; DirectionalLight angles describe the vector
+  // towards the light (local +Z).
+  constexpr float kRadToDeg = 57.29577951308232F;
+  for (std::size_t i = 0; i < node_count; ++i) {
+    const NodeTemplate &src = data->nodes[i];
+    if (src.light < 0 || static_cast<std::size_t>(src.light) >= data->lights.size()
+        || data->lights[static_cast<std::size_t>(src.light)].type
+               != LightTemplateType::kDirectional) {
+      continue;
+    }
+    const entt::entity entity = node_entities[i];
+    DirectionalLight *light = registry_.try_get<DirectionalLight>(entity);
+    const WorldTransform *transform = registry_.try_get<WorldTransform>(entity);
+    if (light == nullptr || transform == nullptr) {
+      continue;
+    }
+    glm::vec3 towards_light(transform->current[2]);
+    const float length = glm::length(towards_light);
+    if (!(length > 1e-6F)) {
+      light->azimuth_deg = 0.0F;
+      light->elevation_deg = 90.0F;
+      continue;
+    }
+    towards_light /= length;
+    light->elevation_deg =
+        std::asin(std::clamp(towards_light.y, -1.0F, 1.0F)) * kRadToDeg;
+    light->azimuth_deg = std::atan2(towards_light.x, towards_light.z) * kRadToDeg;
+  }
   return root;
 }
 

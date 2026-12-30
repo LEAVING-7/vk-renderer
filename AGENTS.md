@@ -36,9 +36,9 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
   像素尺寸/DPI）、`FileMapping`。
 - `vkr_asset`：`AssetId`（稳定 ID，模型路径哈希 + 子资产派生）、`AssetRegistry`
   （同步/工作线程异步加载、状态 Loading/Ready/Failed、纹理解码缓存）、`ModelData`
-  （按 mesh 持有顶点/索引，GPU 上传交接后释放 CPU 几何和解码纹理）、`GltfLoader`、
-  `TextureLoader`、`EnvironmentBaker`（程序化环境与 SH9，纯 CPU）。不依赖 Vulkan
-  对象/GPU 库。
+  （按 mesh 持有顶点/索引，GPU 上传交接后释放 CPU 几何和解码纹理）、`GltfLoader`
+  （含 `KHR_lights_punctual` 光源模板）、`TextureLoader`、`EnvironmentBaker`（程序化环境
+  与 SH9，纯 CPU）。不依赖 Vulkan 对象/GPU 库。
 - `vkr_gpu`：`GpuContext`（实例/设备/表面/分配器/上传器 + 全局 bindless 与材质表 +
   IBL 预计算 + 删除队列）、`FrameLoop`（swapchain、FrameSync、命令池）、
   `DeletionQueue`（按 timeline 延迟销毁）、`BindlessResources`/`SlotPool`、
@@ -104,6 +104,10 @@ tonemap，并带 compute 视锥剔除与两阶段 Hi-Z 遮挡剔除。
 - `assets/animated_cube/`：仓库自带的示例模型（供查看器和测试使用）；`cmake/SceneAssets.cmake`
   在 configure 时下载固定提交的 vintage-car / veach-ajar 示例资源到 `build/assets/`，
   统一用 `vk_renderer --model <path>` 打开，不再为不同模型生成独立可执行文件。
+- `assets/feature_test/` + `tools/feature_scene/`：引擎特性测试 GLB（全自包含、PNG 贴图、
+  内嵌相机与 `KHR_lights_punctual` 光源）：`materials` / `geometry` / `lighting` /
+  `shadows_post` / `animation`，由 `generate.py`（Blender 无头）生成，`validate.py` 做结构
+  校验，`capture.ps1` 批量截图；测试矩阵见 `assets/feature_test/README.md`。
 
 `apps/viewer/Main.cpp` 和 `games/sample/main.cpp` 只负责实现 `platform::App` 并定义
 `vkr::platform::CreateApp`；`SDL_MAIN_USE_CALLBACKS`、`SDL_Init(SDL_INIT_VIDEO)` 及四个
@@ -262,8 +266,9 @@ editor/       include/editor/{DebugUi,ImGuiOverlay}.hpp, src/DebugUi*.cpp + ImGu
 apps/viewer/  Application.*（组合根）、Options.*、Main.cpp（CreateApp 工厂）
 games/sample/ 最小示例游戏（不链接 editor）
 tools/scene_schema/ 生成 .vkrscene JSON Schema 的小工具（vkr_scene_schema）
+tools/feature_scene/ 特性测试 GLB 生成器（generate.py）、结构校验（validate.py）与批量截图（capture.ps1）
 schemas/      vkrscene.schema.json（入库的 JSON Schema，测试校验与生成结果一致）
-assets/       animated_cube 示例模型（cube.gltf / cube.bin）
+assets/       animated_cube 示例模型（cube.gltf / cube.bin）；feature_test/ 特性测试 GLB 与参考截图
 shaders/
   common/     bindings.glsl、pass_bindings.glsl、brdf_core.glsl、brdf.glsl、lighting.glsl、
               material.glsl、shadow.glsl、cubemap.glsl、cull_common.glsl、cluster.glsl
@@ -304,12 +309,16 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
   `Image::encoded` 是 mmap 视图，`TextureData::levels` 是 `owned_pixels` 或 libktx
   `storage` 的视图。材质支持 base/metalrough/normal/emissive/occlusion 贴图、alpha
   mask/blend、double-sided、clearcoat、specular/ior、emissive strength、unlit、传输
-  近似为半透明。
+  近似为半透明。glTF `KHR_lights_punctual` 三种光源解析到 `ModelData::lights`
+  （`LightTemplate`，节点 `light` 索引引用），spot 角度弧度转度，缺省 `range` 回退
+  `kDefaultLocalLightRangeMeters = 20 m`。
 - **世界与 prefab**：`World::InstantiatePrefab` 为 glTF 的每个节点创建实体（含
   `PrefabNode` 初始 TRS 与节点映射，挂在 prefab 根实体下），带 mesh 的节点添加
-  `MeshRenderer`，glTF 相机节点添加 `CameraComponent`；`DirectionalLight`、`PointLight`、
-  `SpotLight` 也是普通实体组件（局部光源用实体变换定位/定向）。`World::MarkTransformDirty`
-  递归标记子树，`TransformSystem` 按深度更新。
+  `MeshRenderer`，glTF 相机节点添加 `CameraComponent`，光源节点添加
+  `DirectionalLight` / `PointLight` / `SpotLight`（方向光从节点世界 `+Z` 换算方位/仰角，
+  仅实例化时一次；点光/聚光用实体变换定位/定向，聚光沿 `-Z`；方向光 glTF color 暂不导入）。
+  Prefab 自带光源由 `PrefabNode` 识别，`SaveWorldScene` 跳过它们以免重载重复。
+  `World::MarkTransformDirty` 递归标记子树，`TransformSystem` 按深度更新。
   `RenderSync` 每帧遍历 `MeshRenderer + WorldTransform`，懒创建该模型 GPU 资源、按 mesh
   句柄创建 `RenderWorld` 实例并推送 transform/可见性/材质覆盖；模型卸载后无引用时释放
   纹理/材质/网格。资产序列化为 `.vkrscene` JSON（Glaze，带版本号），格式由

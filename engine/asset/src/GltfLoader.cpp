@@ -378,6 +378,37 @@ struct SceneBuilder {
     if (node.mesh != nullptr) {
       out.mesh = ConvertMesh(*node.mesh);
     }
+    if (node.light != nullptr) {
+      const cgltf_light &source = *node.light;
+      LightTemplate light;
+      bool supported = true;
+      switch (source.type) {
+        case cgltf_light_type_directional:
+          light.type = LightTemplateType::kDirectional;
+          break;
+        case cgltf_light_type_point:
+          light.type = LightTemplateType::kPoint;
+          break;
+        case cgltf_light_type_spot:
+          light.type = LightTemplateType::kSpot;
+          break;
+        default:
+          supported = false;
+          break;
+      }
+      if (supported) {
+        std::memcpy(light.color, source.color, sizeof(light.color));
+        light.intensity = source.intensity;
+        // KHR_lights_punctual omits range for non-cutoff lights; the engine's
+        // local light path requires a finite bound.
+        light.range = source.range > 0.0F ? source.range : kDefaultLocalLightRangeMeters;
+        constexpr float kRadToDeg = 57.29577951308232F;
+        light.inner_angle_deg = source.spot_inner_cone_angle * kRadToDeg;
+        light.outer_angle_deg = source.spot_outer_cone_angle * kRadToDeg;
+        out.light = static_cast<std::int32_t>(scene.lights.size());
+        scene.lights.push_back(light);
+      }
+    }
     scene.nodes.push_back(std::move(out));
     node_sources.push_back(&node);
     if (parent_index >= 0) {
