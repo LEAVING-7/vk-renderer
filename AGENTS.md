@@ -495,14 +495,12 @@ tests/       纯 CPU 单元测试（CTest + doctest，vkr_tests 目标）
 
 ## 验证与约定补充
 
-- **自动化测试与 CI**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
+- **自动化测试**：`tests/` 下 `vkr_tests` 使用 doctest（`TestMain.cpp` 仅提供
   `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`）并通过 CTest 运行（World/TransformSystem/
   序列化严格校验与往返/Schema 一致性/DrawList/ShadowCascades/TAA jitter/slot 复用/
   资产路径与动画暂停行为）；可用
   `ctest --test-dir build/<preset> --output-on-failure` 或 `build/.../tests/vkr_tests.exe`
-  直接运行。`.github/workflows/ci.yml` 在 Windows runner 上构建 Debug/Release 并跑测试，
-  检测到 Vulkan 设备时再以 `VK_LAYER_VALIDATE_SYNC=1` 跑 `--frames --capture` 与
-  `sample_game` 冒烟。
+  直接运行。
 - **验证方式**：`VK_LAYER_VALIDATE_SYNC=1`（或旧 `VK_LAYER_ENABLES=...`）打开
   synchronization validation 跑 smoke test；`--frames N --no-ui`、`--capture`、
   `--no-taa`、多模型 `--add-model`、`--scene`/`--save-scene`、`--occlusion` 和 resize
