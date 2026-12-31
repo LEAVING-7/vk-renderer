@@ -140,7 +140,7 @@ SDL 回调集中在 `engine/platform/src/SdlEntry.cpp`，由 CMake `vkr_add_app(
 
 | 路径 | 上游 | 版本 |
 | --- | --- | --- |
-| `third_party/vkwrap` | `https://github.com/LEAVING-7/vkwrap.git` | `47650f0`（main） |
+| `third_party/vkwrap` | `https://github.com/LEAVING-7/vkwrap.git` | `705ffac`（main） |
 | `third_party/SDL` | `https://github.com/libsdl-org/SDL.git` | `release-3.4.22`（`4efb4a0`） |
 | `third_party/cgltf` | `https://github.com/jkuhlmann/cgltf.git` | `85cd623` |
 | `third_party/glm` | `https://github.com/g-truc/glm.git` | `6f14f47`（GLM 1.0 系） |
